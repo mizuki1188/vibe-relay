@@ -10,7 +10,7 @@ vibe-relay runs the coding CLIs you already have (Claude Code, Codex CLI, Antigr
 
 It comes as a desktop app and as a terminal command, `vibe`. Both use the same engine and the same files. Free, MIT licensed, no account, no server.
 
-![Codex hits its limit, Claude Code continues the same task, the QA gate fails, the agent fixes it](docs/screenshots/relay.gif)
+![vibe-relay Codex to Claude limit handoff](assets/demo-handoff.gif)
 
 <sub>The screenshots show the real app with test agents and made-up numbers.</sub>
 
@@ -91,6 +91,8 @@ AssertionError: total is 90, expected 100
 So the next agent gets the task from `TASKS.md`, the journal in `HANDOFF.md`, `git status`, the last commit and the failed QA log. It does not get the chat history of the previous agent. Everything that has to survive is in files that you can read and edit too.
 
 **A task is closed only when two sides agree:** the agent ticked the box, and your own commands passed. They come from the Commands section of `AGENTS.md`. If one fails, the box is unticked and the task goes back. After three failed repairs the relay stops and asks for you.
+
+![Codex hits its limit, Claude Code continues the same task, the QA gate fails, the agent fixes it](docs/screenshots/relay.gif)
 
 ## Parallel mode & safety
 
