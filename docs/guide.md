@@ -147,6 +147,7 @@ If the project is a git repository with uncommitted changes, vibe-relay makes a 
 | A limit was not recognized | add the phrase from the log in **Settings → Limits** and test it there |
 | Checks fail because of the environment | run the command from `AGENTS.md` by hand. If a parallel copy needs `.env`, add it to `copy` in `vibe.toml` |
 | The app cannot reach its service | see `~/.vibe_relay/desktop-daemon.log` |
+| The AppImage does not start, or its window stays empty | make it executable with `chmod +x`. A minimal Linux system may also need `sudo apt install libegl1 libgles2` |
 | "Another relay service is running" | a daemon of another version is running: close the old app, or `vibe daemon` in a terminal |
 
 ## Uninstall
