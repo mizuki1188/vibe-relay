@@ -1,0 +1,183 @@
+@import "tailwindcss";
+@import "@fontsource-variable/onest";
+@import "@fontsource-variable/jetbrains-mono";
+
+@theme {
+  --color-*: initial;
+  --color-white: #fff;
+  --color-bg: #0b0d12;
+  --color-panel: #0f121a;
+  --color-raised: #161a26;
+  --color-hover: rgb(255 255 255 / 0.045);
+  --color-line: rgb(255 255 255 / 0.08);
+  --color-line-strong: rgb(255 255 255 / 0.16);
+  --color-ink: #e8eaf2;
+  --color-ink-2: #a6acc0;
+  --color-ink-3: #7c849b;
+  --color-accent: #6366f1;
+  --color-accent-strong: #7578f5;
+  --color-accent-soft: rgb(99 102 241 / 0.16);
+  --color-accent-ink: #b3bafc;
+  --color-good: #3ecf8e;
+  --color-good-soft: rgb(62 207 142 / 0.12);
+  --color-warn: #f0b14a;
+  --color-warn-soft: rgb(240 177 74 / 0.12);
+  --color-bad: #f2777c;
+  --color-bad-soft: rgb(242 119 124 / 0.12);
+
+  --font-sans: "Onest Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "Cascadia Mono", Menlo, monospace;
+
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.1rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.35rem;
+  --text-lg: 1rem;
+  --text-lg--line-height: 1.5rem;
+  --text-xl: 1.25rem;
+  --text-xl--line-height: 1.65rem;
+}
+
+/* Цвет закреплён за агентом и не меняется от фильтров. Набор проверен на различимость при дальтонизме. */
+:root {
+  --agent-claude: #e76624;
+  --agent-codex: #00a888;
+  --agent-opencode: #d28e05;
+  --agent-aider: #e24d8b;
+  --agent-antigravity: #a06bff;
+  --agent-other: #0aac23;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  html {
+    color-scheme: dark;
+  }
+  body {
+    background: var(--color-bg);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  button:not(:disabled),
+  select:not(:disabled),
+  summary,
+  label:has(input[type="checkbox"]) {
+    cursor: pointer;
+  }
+  ::selection {
+    background: rgb(99 102 241 / 0.45);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 1px;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(255 255 255 / 0.18) transparent;
+  }
+  select option {
+    background: var(--color-raised);
+    color: var(--color-ink);
+  }
+  dialog {
+    margin: auto;
+  }
+  dialog::backdrop {
+    background: rgb(5 6 10 / 0.66);
+  }
+  summary {
+    list-style: none;
+  }
+  summary::-webkit-details-marker {
+    display: none;
+  }
+}
+
+@layer components {
+  .field {
+    width: 100%;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 6px;
+    background: var(--color-bg);
+    padding: 5px 9px;
+    color: var(--color-ink);
+  }
+  .field::placeholder {
+    color: var(--color-ink-3);
+  }
+  .field:disabled {
+    opacity: 0.55;
+  }
+  .code {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    line-height: 1.2rem;
+    font-variant-ligatures: none;
+  }
+}
+
+/* Подсветка кода в диффах. */
+.hljs-keyword,
+.hljs-literal,
+.hljs-selector-tag,
+.hljs-operator {
+  color: #c3a6ff;
+}
+.hljs-string,
+.hljs-regexp,
+.hljs-addition {
+  color: #9fd8a4;
+}
+.hljs-number,
+.hljs-symbol,
+.hljs-bullet {
+  color: #f0b27a;
+}
+.hljs-comment,
+.hljs-quote,
+.hljs-meta {
+  color: #7f88a3;
+}
+.hljs-title,
+.hljs-title.function_,
+.hljs-section,
+.hljs-name {
+  color: #8fb8ff;
+}
+.hljs-built_in,
+.hljs-type,
+.hljs-title.class_,
+.hljs-attr,
+.hljs-attribute,
+.hljs-property {
+  color: #7fd3d9;
+}
+
+@keyframes pulse-dot {
+  50% {
+    opacity: 0.35;
+  }
+}
+.live-dot {
+  animation: pulse-dot 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

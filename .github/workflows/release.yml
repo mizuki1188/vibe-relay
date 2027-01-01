@@ -1,0 +1,157 @@
+# Installers for Windows (.exe and .msi), macOS (.dmg for Apple Silicon and Intel) and Linux (.AppImage and .deb).
+#
+# Push a tag like v2.0.0, and the files appear in a public GitHub Release together with SHA256SUMS.txt.
+# The Run workflow button builds the same files without a release: they stay in the artifacts of the run.
+#
+# Nothing has to be configured. Code signing is optional and goes to
+# Settings > Secrets and variables > Actions:
+#   Variables: WINDOWS_SIGN_COMMAND        the sign command, %1 in it becomes the file
+#   Secrets:   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY
+#              APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID                  notarization
+#              AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_TENANT_ID    if Windows signing goes through Azure
+# Without them the installers are unsigned, and Windows and macOS warn about that.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: ${{ matrix.name }}
+    needs: checks
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        # PowerShell, the default on Windows, swallows npm's "--" and splits "nsis,msi" into two words.
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            bundles: nsis,msi
+            app: desktop/src-tauri/target/release/vibe-relay.exe
+          - name: macos-arm64
+            os: macos-latest
+            bundles: app,dmg
+            app: desktop/src-tauri/target/release/bundle/macos/vibe-relay.app/Contents/MacOS/vibe-relay
+          - name: macos-x64
+            os: macos-15-intel
+            bundles: app,dmg
+            app: desktop/src-tauri/target/release/bundle/macos/vibe-relay.app/Contents/MacOS/vibe-relay
+          # Not ubuntu-latest: a program built on a newer system does not start on an older one.
+          - name: linux-x64
+            os: ubuntu-24.04
+            bundles: deb,appimage
+            app: desktop/src-tauri/target/release/vibe-relay
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The tag must match the version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version="v$(node -p "require('./desktop/package.json').version")"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but the project version is $version."
+            exit 1
+          fi
+
+      - name: Install the system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev patchelf file xdg-utils xvfb
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Build the daemon with PyInstaller
+        run: |
+          python -m pip install pyinstaller
+          python scripts/build_sidecar.py
+
+      - run: npm ci
+        working-directory: desktop
+
+      - name: Prepare signing
+        env:
+          WINDOWS_SIGN_COMMAND: ${{ vars.WINDOWS_SIGN_COMMAND }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        run: python scripts/signing.py
+
+      - name: Build the app and the installers
+        working-directory: desktop
+        env:
+          # linuxdeploy brings its own old strip, which fails on libraries of newer systems.
+          NO_STRIP: "true"
+        run: npm run tauri -- build --bundles ${{ matrix.bundles }} --config src-tauri/signing.json
+
+      - name: Start the built app and check that it is alive
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} python scripts/smoke_app.py ${{ matrix.app }}
+
+      - name: Start the AppImage too
+        if: runner.os == 'Linux'
+        run: |
+          cd "$RUNNER_TEMP"
+          "$GITHUB_WORKSPACE"/desktop/src-tauri/target/release/bundle/appimage/*.AppImage --appimage-extract > /dev/null
+          xvfb-run -a python "$GITHUB_WORKSPACE/scripts/smoke_app.py" squashfs-root/AppRun
+
+      - name: Collect the installers
+        run: python scripts/collect_installers.py installers ${{ matrix.name }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vibe-relay-${{ matrix.name }}
+          path: installers
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: installers
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd installers
+          sha256sum vibe-relay* | tee SHA256SUMS.txt
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --clobber *
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "vibe-relay $GITHUB_REF_NAME" --generate-notes *
+          fi

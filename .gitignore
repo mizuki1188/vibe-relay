@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+*.spec
+.ruff_cache/
+.mypy_cache/
+
+# Node
+node_modules/
+.astro/
+test-results/
+playwright-report/
+
+# Rust and Tauri
+target/
+desktop/src-tauri/target/
+desktop/src-tauri/binaries/
+desktop/src-tauri/gen/
+desktop/src-tauri/signing.json
+installers/
+
+# Local data of vibe-relay
+.vibe_logs/
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+.env
