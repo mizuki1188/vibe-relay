@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { RELEASES, REPO, SITE } from "../../site.mjs";
 import { advance, breakTests, type Demo, hitLimit, initial, isAway, remaining, visibleTasks } from "./demo";
@@ -55,5 +55,27 @@ describe("site address", () => {
     expect(REPO).toMatch(/^https:\/\/github\.com\/[^/]+\/[^/]+$/);
     expect(RELEASES).toBe(`${REPO}/releases/latest`);
     expect(SITE.pathname.endsWith("/")).toBe(true);
+  });
+});
+
+describe("site address from the workflow", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  const siteFor = async (address: string) => {
+    vi.stubEnv("SITE_URL", address);
+    vi.resetModules();
+    return (await import("../../site.mjs")).SITE.href;
+  };
+
+  it("works in a folder and at the root of a domain of its own", async () => {
+    expect(await siteFor("https://owner.github.io/vibe-relay")).toBe("https://owner.github.io/vibe-relay/");
+    expect(await siteFor("https://example.com")).toBe("https://example.com/");
+  });
+
+  it("is always https, also while GitHub Pages still reports http for a new domain", async () => {
+    expect(await siteFor("http://example.com")).toBe("https://example.com/");
   });
 });
