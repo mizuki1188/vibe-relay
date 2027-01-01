@@ -5,6 +5,7 @@
     <<write путь: текст>>   записать файл (\\n это перевод строки)
     <<append путь: текст>>  дописать в файл
     <<sleep 1.5>>           подождать
+    <<meet 3>>              ждать, пока начнут работу три агента; не дождался за минуту, вышел с ошибкой
     <<limit codex>>         этот агент упирается в лимит
     <<bug>>                 первая попытка ломает проверку файлом bug.txt, починка его убирает
     <<fail>>                завершиться, не закрыв задачу
@@ -131,6 +132,12 @@ for verb, rest in orders:
         journal.write_text("%s\n\n## %s, %s\n%s\n\n%s" % (head, stamp, name, rest, tail), "utf-8")
     elif verb == "sleep":
         time.sleep(float(rest))
+    elif verb == "meet":
+        deadline = time.monotonic() + 60
+        while len(list(Path(folder).glob("*.json"))) < int(rest):
+            if time.monotonic() > deadline:
+                finish("Никто не пришёл", error=True)
+            time.sleep(0.05)
     elif verb in ("write", "append"):
         path, _, text = rest.partition(":")
         text = text.strip().replace("\\n", "\n") + "\n"

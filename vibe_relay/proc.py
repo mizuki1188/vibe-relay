@@ -36,6 +36,9 @@ def child_env(**extra: str) -> Dict[str, str]:
                 env[name] = original
             else:
                 env.pop(name, None)
+    # В pipe Python на Windows пишет в старой кодировке и падает на символах, которых в ней нет:
+    # проверка, зелёная в консоли, у нас стала бы красной.
+    env.setdefault("PYTHONIOENCODING", "utf-8")
     env.update(extra)
     return env
 

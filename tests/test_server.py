@@ -47,6 +47,15 @@ class Api:
             return exc.code, json.loads(text) if text else None
 
 
+class StartTest(unittest.TestCase):
+    def test_start_does_not_ask_dns(self):
+        """На macOS вопрос об имени 127.0.0.1 задерживал запуск приложения на 35 секунд."""
+        with mock.patch("socket.getfqdn", side_effect=AssertionError("вопрос к DNS")):
+            daemon = server.Daemon(0)
+        self.addCleanup(daemon.server.server_close)
+        self.assertEqual(daemon.server.server_address, ("127.0.0.1", daemon.port))
+
+
 class DaemonCase(EngineCase):
     fake = FAKE_WORKER
 

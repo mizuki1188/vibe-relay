@@ -15,6 +15,7 @@ import re
 import secrets
 import signal
 import socket
+import socketserver
 import sys
 import threading
 import time
@@ -695,7 +696,9 @@ class _Server(ThreadingHTTPServer):
     def server_bind(self) -> None:
         if os.name == "nt":
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)  # type: ignore[attr-defined]
-        super().server_bind()
+        # Мимо HTTPServer.server_bind: он спрашивает имя 127.0.0.1 у DNS и на macOS ждёт ответа полминуты.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = HOST, self.server_address[1]
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):

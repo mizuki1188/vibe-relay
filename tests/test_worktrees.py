@@ -52,11 +52,10 @@ class WorktreeCase(EngineCase):
 
 class ParallelTest(WorktreeCase):
     def test_independent_tasks_run_at_the_same_time(self):
-        self.tasks("[code] Раз <<sleep 1.5>> <<write a.txt: a>>", "[arch] Два <<sleep 1.5>> <<write b.txt: b>>",
-                   "[test] Три <<sleep 1.5>> <<write c.txt: c>>", "[ui] Экран")
-        started = time.monotonic()
+        # Каждый агент ждёт остальных: по очереди эти задачи не закрыть.
+        self.tasks("[code] Раз <<meet 3>> <<write a.txt: a>>", "[arch] Два <<meet 3>> <<write b.txt: b>>",
+                   "[test] Три <<meet 3>> <<write c.txt: c>>", "[ui] Экран")
         outcome = self.parallel(3)
-        self.assertLess(time.monotonic() - started, 4.4, "задачи шли по очереди")
         self.assertEqual((outcome.status, len(outcome.finished), len(outcome.manual)), (engine.DONE, 3, 1))
         self.assertEqual({item.status for item in self.items()}, {"ready"})
         self.assertEqual({item.branch for item in self.items()}, {"vibe/task-" + self.ids()[n] for n in ("Раз", "Два", "Три")})

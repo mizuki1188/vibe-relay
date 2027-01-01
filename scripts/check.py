@@ -55,6 +55,8 @@ def run(command):
 
 def main():
     started = time.monotonic()
+    # Without a console Windows picks an old code page, which has no letters for some of the output.
+    sys.stdout.reconfigure(encoding="utf-8")
     sys.path.insert(0, str(ROOT))
     jobs = {}
     workers = int(os.environ.get("VIBE_TEST_JOBS") or max(2, (os.cpu_count() or 2)))

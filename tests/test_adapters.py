@@ -502,6 +502,14 @@ class ArgumentTest(unittest.TestCase):
             self.assertEqual(proc.child_env()["LD_LIBRARY_PATH"], "/usr/mine")
             self.assertNotIn("LD_LIBRARY_PATH_ORIG", proc.child_env())
 
+    def test_python_programs_answer_in_utf8(self):
+        from vibe_relay import proc
+        with mock.patch.dict(os.environ):
+            os.environ.pop("PYTHONIOENCODING", None)
+            self.assertEqual(proc.child_env()["PYTHONIOENCODING"], "utf-8")
+            os.environ["PYTHONIOENCODING"] = "cp1251"
+            self.assertEqual(proc.child_env()["PYTHONIOENCODING"], "cp1251")
+
     def test_missing_program(self):
         self.assertIsNone(runner.agent_executable({"command": "no-such-cli-xyz --flag"}))
         self.assertTrue(subprocess.list2cmdline(["a b"]))

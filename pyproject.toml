@@ -39,5 +39,6 @@ combine-as-imports = true
 [tool.mypy]
 files = ["vibe_relay"]
 python_version = "3.10"
+platform = "linux"  # the same answer on every system
 strict = true
 warn_unreachable = false

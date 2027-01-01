@@ -80,7 +80,8 @@ class LanguageTest(ProjectCase):
         output = self.vibe("init", VIBE_LANG="")
         config = (self.home / ".vibe_relay_config.json")
         for args in (["status"], ["agents"], ["run", "--dry-run"], ["stats"], ["--help"], ["run", "--help"], ["agents", "--help"]):
-            output += self.vibe(*args, VIBE_LANG="")
+            # Широкий экран: иначе справка переносит длинный временный путь, и его не вырезать.
+            output += self.vibe(*args, VIBE_LANG="", COLUMNS="1000")
         output = output.replace(str(self.temp), "").replace(self.project.name, "")
         for text in (output, config.read_text("utf-8"), self.read("AGENTS.md"), self.read("TASKS.md"), self.read("HANDOFF.md")):
             self.assertFalse(CYRILLIC.search(text), text)
