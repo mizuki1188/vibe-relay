@@ -10,6 +10,7 @@
 #              APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID                  notarization
 #              AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_TENANT_ID    if Windows signing goes through Azure
 # Without them the installers are unsigned, and Windows and macOS warn about that.
+# README.md and NOTES below tell people about the warning: change both once the installers are signed.
 name: release
 
 on:
@@ -147,11 +148,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          # GitHub adds the list of changes below this text.
+          NOTES: |
+            ## Before you install
+
+            The installers are not signed with a paid certificate yet, so Windows and macOS warn you about them.
+
+            - **Windows** may say "Windows protected your PC". Press **More info → Run anyway**. If Smart App Control is on in Windows 11, it may block the app completely. In that case use the [terminal version](${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/README.md#quickstart), started as `python -m vibe_relay`.
+            - **macOS** does not open the app the first time. Allow it in **System Settings → Privacy & Security → Open Anyway**.
+
+            ## Check what you downloaded
+
+            Every file here was built by GitHub Actions from this tag. Its SHA-256 sum must match the line in `SHA256SUMS.txt`:
+
+            - Windows, PowerShell: `Get-FileHash vibe-relay-*`
+            - macOS: `shasum -a 256 vibe-relay-*`
+            - Linux: `sha256sum vibe-relay-*`
+
+            Or [build the app yourself](${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/CONTRIBUTING.md#build-the-desktop-app).
         run: |
           cd installers
           sha256sum vibe-relay* | tee SHA256SUMS.txt
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" --clobber *
           else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "vibe-relay $GITHUB_REF_NAME" --generate-notes *
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "vibe-relay $GITHUB_REF_NAME" \
+              --notes "$NOTES" --generate-notes *
           fi

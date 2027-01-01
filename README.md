@@ -18,7 +18,11 @@ It comes as a desktop app and as a terminal command, `vibe`. Both use the same e
 
 **1. Install it.** You need git and at least one coding CLI, signed in. For a relay you need two.
 
-- **Desktop app:** download the installer for your system from [GitHub Releases][releases].
+- **Desktop app:** download the installer for your system from [GitHub Releases][releases]. The installers are not signed with a paid certificate yet, so Windows and macOS warn you about them:
+  - **Windows** may say "Windows protected your PC". Press **More info → Run anyway**. If Smart App Control is on in Windows 11, it may block the app completely. In that case use the terminal version, started as `python -m vibe_relay`.
+  - **macOS** does not open the app the first time. Allow it in **System Settings → Privacy & Security → Open Anyway**.
+
+  How to check what you downloaded: [Security & trust](#security--trust).
 - **Terminal only**, Python 3.9 or newer:
 
   ```
@@ -144,8 +148,6 @@ vibe-relay starts the original CLIs with the account you signed in with. It does
 - **Agents run with limited rights by default:** Claude Code in `auto` mode, Codex in its `workspace-write` sandbox, Antigravity CLI with permission to edit files only. Aider and OpenCode have no sandbox. [Details](docs/guide.md#what-agents-may-do).
 - **Secrets stay out of safety commits.** New files that look like secrets (`.env`, `*.pem`, `credentials.json`) are skipped, and you get a warning.
 - **Transparent builds.** Every installer is built by [GitHub Actions](.github/workflows/release.yml) from this repository, and each release comes with `SHA256SUMS.txt`. You can also [build it yourself](CONTRIBUTING.md#build-the-desktop-app).
-
-The installers are not signed with a paid certificate yet. Windows SmartScreen shows a warning (**More info → Run anyway**), and macOS asks you to allow the app in **System Settings → Privacy & Security → Open Anyway**.
 
 ## Platform support
 
