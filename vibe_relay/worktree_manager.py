@@ -351,8 +351,9 @@ class WorktreeManager:
             elif (folder / name).exists():
                 gitops.run_git(["rm", "-q", "--cached", "--ignore-unmatch", "--", name], folder)
                 (folder / name).unlink()
+        # From the top of the worktree: if the project is a subfolder, the agent may have worked outside it too.
         _unstage_secrets(item, "HEAD")
-        gitops.snapshot(folder, _commit_message(item))
+        gitops.snapshot(item.path, _commit_message(item))
 
     def _left_out(self, item: Worktree) -> List[Dict[str, Any]]:
         """Files of the agent that look like secrets. They are in no commit, so a merge carries them over as files.

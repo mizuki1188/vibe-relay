@@ -555,6 +555,15 @@ class MergeTest(WorktreeCase):
             self.assertEqual(manager.merge(name, drop_files=True).status, "merged")
         self.assertEqual((self.read("dev.pem"), self.read("a.txt")), ("моё", "a\n"))
 
+    def test_work_outside_a_subfolder_project_is_merged_too(self):
+        sub = self.project / "bot"
+        sub.mkdir()
+        self.write("TASKS.md", "- [ ] [code] Раз <<write a.txt: a>> <<append ../app.txt: четыре>> <<write ../new.txt: n>>\n", cwd=sub)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "sub")
+        self.vibe("run", "--parallel", "2", "--auto-merge", cwd=sub)
+        self.assertEqual((self.read("app.txt").split()[-1], self.read("new.txt")), ("четыре", "n\n"))
+
     def test_merge_takes_only_the_branch(self):
         """Проект в подпапке, а рядом лежит то, что человек уже добавил через git add."""
         sub = self.project / "bot"
