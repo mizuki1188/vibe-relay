@@ -486,22 +486,30 @@ class WorktreeManager:
             if differ:
                 return differ
         self._carry_over(item)
-        root = gitops.top_level(self.project)
-        message = _commit_message(item)
-        if strategy == "squash":
-            gitops.run_git(["merge", "--squash", "-q", item.branch], root, check=True)
-        else:
-            gitops.run_git(gitops.commit_command(root) + ["merge", "--no-ff", "--no-commit", "-q", item.branch], root)
-        commit = None
-        if strategy != "squash" or gitops.run_git(["diff", "--cached", "--quiet"], root)[0] != 0:
-            gitops.run_git(gitops.commit_command(root) + ["commit", "--no-verify", "-q", "-m", message], root, check=True)
-            commit = gitops.head(root)
+        commit = self._land(item, tip, strategy)
         self._close_in_main(item)
         self._save(item, status=MERGED, error="", left_out=[], merge={
             "commit": commit, "previous": tip, "strategy": strategy, "at": time.time()})
         self._remove_folder(item)
         self.note(item, "tree.merged", "good", task=item.task["label"], base=item.base_branch)
         return MergeResult("merged", item)
+
+    def _land(self, item: Worktree, tip: str, strategy: str) -> Optional[str]:
+        """One commit in main with the tree of the branch. None: the branch changes nothing.
+
+        The branch contains main already, so its tree is the result. The commit is made without the index of
+        the main folder: what the person has added there with git add stays where it is.
+        """
+        root = gitops.top_level(self.project)
+        branch = gitops.head(root, item.branch)
+        if branch == tip or (strategy == "squash" and gitops.run_git(["diff", "--quiet", tip, branch], root)[0] == 0):
+            return None
+        parents = ["-p", tip] + ([] if strategy == "squash" else ["-p", branch])
+        commit = gitops.run_git(
+            gitops.commit_command(root) + ["commit-tree", branch + "^{tree}", *parents, "-m", _commit_message(item)], root,
+            check=True)[1].strip()
+        gitops.run_git(["merge", "--ff-only", "-q", commit], root, check=True)
+        return commit
 
     def _undo_cut_off_merge(self, item: Worktree) -> None:
         """Returns the branch to where it was before main was merged into it.

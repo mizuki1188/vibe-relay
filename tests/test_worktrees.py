@@ -555,6 +555,28 @@ class MergeTest(WorktreeCase):
             self.assertEqual(manager.merge(name, drop_files=True).status, "merged")
         self.assertEqual((self.read("dev.pem"), self.read("a.txt")), ("моё", "a\n"))
 
+    def test_merge_takes_only_the_branch(self):
+        """Проект в подпапке, а рядом лежит то, что человек уже добавил через git add."""
+        sub = self.project / "bot"
+        sub.mkdir()
+        self.write("TASKS.md", "- [ ] [code] Раз <<write a.txt: a>>\n", cwd=sub)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "sub")
+        self.vibe("run", "--parallel", "2", cwd=sub)
+        self.write("своё.txt", "не готово")
+        self.git("add", "своё.txt")
+        name = load_tasks(sub / "TASKS.md")[0].id
+        self.vibe("merge", name, cwd=sub)
+        self.assertEqual(self.git("show", "--name-only", "--format=", "HEAD~1").split(), ["bot/a.txt"])
+        self.assertEqual(self.git("status", "--porcelain").strip(), "A  своё.txt")
+
+    def test_empty_change_with_history(self):
+        name = self.ready("[code] Ничего не менять")["Ничего не менять"]
+        with self.in_env():
+            result = self.manager().merge(name, "merge")
+        self.assertEqual(result.status, "merged")
+        self.assertIn("[x]", self.read("TASKS.md"))
+
     def test_empty_change(self):
         name = self.ready("[code] Ничего не менять")["Ничего не менять"]
         with self.in_env():
