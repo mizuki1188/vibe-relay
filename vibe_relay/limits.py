@@ -38,6 +38,7 @@ STRICT_MAX_LINE = 300
 MIN_COOLDOWN = 60  # секунд
 MAX_COOLDOWN = 32 * 24 * 3600
 RESET_MARGIN = 30  # запас после обещанного времени сброса
+JUST_PASSED = 600  # a reset time this fresh is over already, it is not about tomorrow or next week
 
 _ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 
@@ -145,11 +146,11 @@ _EPOCH_RE = re.compile(r"limit reached\s*\|\s*(\d{10}|\d{13})\b", re.IGNORECASE)
 
 _MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 _WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
-_TIME = r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?(?::\d{2})?\s*(?P<ampm>[ap]\.?m\b\.?)?"
+_TIME = r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?(?::\d{2}(?:\.\d+)?)?\s*(?P<ampm>[ap]\.?m\b\.?)?"
 _AT_RE = re.compile(
     r"(?:try again|resets?|available again)(?:\s+(?:at|on|after it resets on))?\s*:?\s+"
     r"(?:"
-    r"(?P<iso>\d{4}-\d{2}-\d{2})(?:[T\s]+%s)?"
+    r"(?P<iso>\d{4}-\d{2}-\d{2})(?:[T\s]+%s(?P<offset>Z\b|[+-]\d{2}:?\d{2})?)?"
     r"|(?P<month>%s)[a-z]*\.?\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(?P<year>20\d{2})\b)?"
     r"(?:,?\s*(?:at\s+)?%s)?"
     r"|(?:(?P<weekday>%s)[a-z]*\.?,?\s+(?:at\s+)?)?%s"
@@ -196,6 +197,8 @@ def _sane(until: Optional[float], now: float) -> Optional[float]:
         return None
     if until > 1e11:  # миллисекунды
         until /= 1000.0
+    if now - JUST_PASSED < until <= now:
+        return now + 1
     return float(until) if now < until <= now + MAX_COOLDOWN else None
 
 
@@ -236,6 +239,8 @@ def _resolve_at(parts: Dict[str, Any], now: float) -> float:
     if parts["iso"]:
         hour, minute = clock("i_")
         date = datetime.strptime(parts["iso"], "%Y-%m-%d")
+        if parts["offset"]:
+            zone = datetime.strptime(parts["offset"].upper(), "%z").tzinfo
         return datetime(date.year, date.month, date.day, hour, minute, tzinfo=zone).timestamp()
 
     if parts["month"]:
@@ -243,7 +248,7 @@ def _resolve_at(parts: Dict[str, Any], now: float) -> float:
         month = _MONTHS.index(parts["month"].lower()[:3]) + 1
         year = int(parts["year"] or current.year)
         result = datetime(year, month, int(parts["day"]), hour, minute, tzinfo=zone)
-        if not parts["year"] and result.timestamp() <= now:
+        if not parts["year"] and result.timestamp() <= now - JUST_PASSED:
             result = result.replace(year=year + 1)
         return result.timestamp()
 
@@ -252,8 +257,8 @@ def _resolve_at(parts: Dict[str, Any], now: float) -> float:
     if parts["weekday"]:
         target = _WEEKDAYS.index(parts["weekday"].lower()[:3])
         result += timedelta(days=(target - result.weekday()) % 7)
-        if result.timestamp() <= now:
+        if result.timestamp() <= now - JUST_PASSED:
             result += timedelta(days=7)
-    elif result.timestamp() <= now:
+    elif result.timestamp() <= now - JUST_PASSED:
         result += timedelta(days=1)
     return result.timestamp()

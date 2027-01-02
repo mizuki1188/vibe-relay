@@ -10,6 +10,8 @@ TASKS.md и HANDOFF.md в параллельных ветках разошлис
 
 from __future__ import annotations
 
+import filecmp
+import hashlib
 import json
 import os
 import shutil
@@ -18,7 +20,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import engine, gitops, handoff, proc, qa, runner
 from .engine import Control, Engine, Outcome, RunOptions
@@ -44,6 +46,8 @@ MERGING = "merging"
 MERGED = "merged"
 ROLLED_BACK = "rolled_back"
 
+# The app takes paths from "a/" and "b/", whatever the person has set in diff.noprefix or diff.mnemonicPrefix.
+_DIFF_OPTIONS = ("--find-renames", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/")
 MERGEABLE = (READY, RESOLVED, CONFLICT)
 RESUMABLE = (FAILED, STOPPED, BLOCKED)
 _LINK_COMMENT = "# vibe-relay: links in worktrees"
@@ -64,6 +68,10 @@ class Worktree:
     entries: List[str] = field(default_factory=list)  # записи журнала из ветки
     new_tasks: List[str] = field(default_factory=list)  # задачи, которые нашёл агент
     links: List[str] = field(default_factory=list)
+    copied: Dict[str, str] = field(default_factory=dict)  # files from the project folder and their sums
+    left_out: List[Dict[str, Any]] = field(default_factory=list)  # files that look like secrets: {path, clash}
+    prepared: bool = False  # everything in prepare() succeeded
+    restore: str = ""  # main is being merged into the branch: the commit to return to if that is cut off
     merge: Optional[Dict[str, Any]] = None
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
@@ -72,13 +80,16 @@ class Worktree:
     def active(self) -> bool:
         return self.status not in (MERGED, ROLLED_BACK)
 
+    def left_out_names(self, clash: bool = False) -> str:
+        return ", ".join(row["path"] for row in self.left_out if row["clash"] or not clash)
+
     def to_task(self) -> Task:
         return Task(int(self.task.get("line_no", 1)), False, self.task.get("tag"), self.task["title"], self.task["raw"])
 
 
 @dataclass
 class MergeResult:
-    status: str  # merged | needs_confirmation | conflict | qa_failed
+    status: str  # merged | needs_confirmation | files_differ | conflict | qa_failed | stopped
     worktree: Worktree
     detail: str = ""
 
@@ -93,6 +104,7 @@ class WorktreeManager:
         self._sink = sink or (lambda event: None)
         self._merge_lock = threading.Lock()
         self.controls: Dict[str, Control] = {}  # рабочие копии, где сейчас идёт работа
+        self._merged_files: Dict[str, List[Dict[str, Any]]] = {}  # commit: what it changed
 
     # --- события
 
@@ -190,7 +202,10 @@ class WorktreeManager:
         return item
 
     def prepare(self, item: Worktree) -> None:
-        """Файлы эстафеты, ссылки и зависимости: в новой копии нет ничего, чего нет в git."""
+        """Файлы эстафеты, ссылки и зависимости: в новой копии нет ничего, чего нет в git.
+
+        If a command fails or is stopped, the next run does it again: what is already in place is skipped.
+        """
         folder = Path(item.folder)
         folder.mkdir(parents=True, exist_ok=True)
         setup = load_worktree_setup(self.project)
@@ -199,6 +214,7 @@ class WorktreeManager:
             if source.is_file() and not target.exists() and self._inside(source, self.project):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target)
+                item.copied[target.relative_to(item.path).as_posix()] = _sum(target)
         for name in setup.link:
             source, target = self.project / name, folder / name
             if source.is_dir() and not os.path.lexists(target) and self._inside(source, self.project):
@@ -213,6 +229,7 @@ class WorktreeManager:
                                   self._control(item).interrupt_checks)
             if not result.ok:
                 raise VibeError(t("tree.setup_failed", command=command, tail=result.tail[-1500:]))
+        self._save(item, prepared=True)
 
     @staticmethod
     def _inside(path: Path, folder: Path) -> bool:
@@ -241,12 +258,34 @@ class WorktreeManager:
     def _control(self, item: Worktree) -> Control:
         return self.controls.setdefault(item.id, Control(self.control))
 
-    def run_task(self, item: Worktree, options: Optional[RunOptions] = None, fresh: bool = False) -> Outcome:
+    def _work_lock(self, item: Worktree) -> ProjectLock:
+        """Held while a task is worked on. It lies in the project and not in the worktree, which can be deleted."""
+        return ProjectLock(runner.make_log_dir(self.project) / ("tree-%s.lock" % item.id))
+
+    def working(self, item: Worktree) -> bool:
+        """Is somebody working on this task right now, in this process or in another one."""
+        lock = self._work_lock(item)
+        if not lock.acquire():
+            return True
+        lock.release()
+        return False
+
+    def run_task(self, item: Worktree, options: Optional[RunOptions] = None) -> Outcome:
         """Полный цикл одной задачи в её рабочей копии: агенты, лимиты, проверки."""
         options = options or RunOptions()
+        lock = self._work_lock(item)
+        if not lock.acquire():
+            raise VibeError(t("tree.still_running", id=item.id))
+        try:
+            return self._run_task(item, options)
+        finally:
+            lock.release()
+
+    def _run_task(self, item: Worktree, options: RunOptions) -> Outcome:
         self._save(item, status=RUNNING, error="")
         try:
-            if fresh:
+            self._undo_cut_off_merge(item)
+            if not item.prepared:
                 self.prepare(item)
             self._sync_relay_files(item)
             relay = Engine(self.config, Path(item.folder), RunOptions(
@@ -265,8 +304,10 @@ class WorktreeManager:
         if outcome.status == engine.DONE:
             report = outcome.qa.to_dict() if outcome.qa else None
             self._collect(item)
-            self._save(item, status=READY, agent=outcome.agent, qa=report)
+            self._save(item, status=READY, agent=outcome.agent, qa=report, left_out=self._left_out(item))
             self.note(item, "tree.ready", "good", branch=item.branch)
+            if item.left_out:
+                self.note(item, "tree.left_out", "warn", names=item.left_out_names())
         else:
             status = {engine.STOPPED: STOPPED, engine.BLOCKED: BLOCKED}.get(outcome.status, FAILED)
             self._save(item, status=status, error=outcome.reason)
@@ -313,43 +354,108 @@ class WorktreeManager:
             elif (folder / name).exists():
                 gitops.run_git(["rm", "-q", "--cached", "--ignore-unmatch", "--", name], folder)
                 (folder / name).unlink()
-        gitops.snapshot(folder, _commit_message(item))
+        # From the top of the worktree: if the project is a subfolder, the agent may have worked outside it too.
+        _unstage_secrets(item, "HEAD")
+        gitops.snapshot(item.path, _commit_message(item))
+
+    def _left_out(self, item: Worktree) -> List[Dict[str, Any]]:
+        """Files of the agent that look like secrets. They are in no commit, so a merge carries them over as files.
+
+        clash: the project folder has another file with this name, and a person has to choose between them.
+        Copies that the agent did not touch are not its work.
+        """
+        found = []
+        main = gitops.top_level(self.project)
+        for name in gitops.new_secrets(item.path, ignored=True):
+            source, target = Path(item.path) / name, main / name
+            if source.is_symlink() or not source.is_file() or item.copied.get(name) == _sum(source):
+                continue
+            there = os.path.lexists(target)
+            if not (there and target.is_file() and filecmp.cmp(source, target, shallow=False)):
+                found.append({"path": name, "clash": there})
+        return found
+
+    def _files_differ(self, item: Worktree, drop_files: bool) -> Optional[MergeResult]:
+        """Why the merge has to wait for a person, or None."""
+        self._save(item, left_out=self._left_out(item))
+        names = item.left_out_names(clash=True)
+        if drop_files or not names:
+            return None
+        self.note(item, "tree.files_differ", "warn", names=names, folder=item.path, id=item.id)
+        return MergeResult("files_differ", item, names)
+
+    def _carry_over(self, item: Worktree) -> None:
+        """Puts the files that are in no commit where they would be if the agent had worked in the project folder."""
+        rows = [row for row in item.left_out if not row["clash"]]
+        main = gitops.top_level(self.project)
+        for row in rows:
+            target = main / row["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(Path(item.path) / row["path"], target)
+        if rows:
+            self.note(item, "tree.files_moved", "warn", names=", ".join(row["path"] for row in rows))
 
     # --- просмотр
 
-    def diff(self, worktree_id: str, max_bytes: int = 2_000_000) -> Dict[str, Any]:
-        """Unified diff ветки относительно базы. Файлы эстафеты в него не входят."""
-        item = self.get(worktree_id)
+    def _diff_range(self, item: Worktree) -> Optional[Tuple[Path, List[str]]]:
+        """Where to run git diff and the end of its command. None: the branch changed nothing."""
         inside = Path(item.folder).relative_to(Path(item.path)).as_posix()
         prefix = "" if inside == "." else inside + "/"
         skip = [":(top,exclude,literal)" + prefix + name for name in RELAY_FILES]
-        options = ["--find-renames", "--no-color", "--no-ext-diff"]
         if item.status in (MERGED, ROLLED_BACK):
             commit = (item.merge or {}).get("commit")
             if not commit:
-                return {"diff": "", "files": [], "truncated": False}
+                return None
             cwd, spec = self.project, [commit + "^", commit]
         else:
             cwd = Path(item.path)
             spec = [gitops.merge_base(cwd, "HEAD", item.base_branch)]
             if item.status != RUNNING:
                 spec.append("HEAD")
-        paths = ["--", ":(top)"] + skip
-        _, text, _ = gitops.run_git(["diff"] + options + spec + paths, cwd, check=True)
-        _, numbers, _ = gitops.run_git(["diff", "--numstat", "-z"] + options + spec + paths, cwd, check=True)
+        return cwd, [*spec, "--", ":(top)", *skip]
+
+    def files(self, worktree_id: str) -> List[Dict[str, Any]]:
+        """What the branch changed, without the text of the diff: a list of branches needs no more.
+
+        A merged commit does not change, so it is read once: these branches stay in the list and add up.
+        """
+        item = self.get(worktree_id)
+        found = self._diff_range(item)
+        if not found:
+            return []
+        cwd, spec = found
+        commit = (item.merge or {}).get("commit") if item.status in (MERGED, ROLLED_BACK) else None
+        if commit and commit in self._merged_files:
+            return self._merged_files[commit]
+        files = _numstat(gitops.run_git(["diff", "--numstat", "-z", *_DIFF_OPTIONS, *spec], cwd, check=True)[1])
+        if commit:
+            self._merged_files[commit] = files
+        return files
+
+    def diff(self, worktree_id: str, max_bytes: int = 2_000_000) -> Dict[str, Any]:
+        """Unified diff ветки относительно базы. Файлы эстафеты в него не входят."""
+        found = self._diff_range(self.get(worktree_id))
+        if not found:
+            return {"diff": "", "files": [], "truncated": False}
+        cwd, spec = found
+        _, text, _ = gitops.run_git(["diff", *_DIFF_OPTIONS, *spec], cwd, check=True)
         raw = text.encode("utf-8")
         truncated = len(raw) > max_bytes
         if truncated:
             text = raw[:max_bytes].decode("utf-8", errors="ignore").rpartition("\n")[0] + "\n"
-        return {"diff": text, "files": _numstat(numbers), "truncated": truncated}
+        return {"diff": text, "files": self.files(worktree_id), "truncated": truncated}
 
     # --- слияние
 
     def merge(self, worktree_id: str, strategy: str = "squash", confirm_resolved: bool = False,
-              locked: bool = False) -> MergeResult:
+              locked: bool = False, drop_files: bool = False) -> MergeResult:
         """Merge to Main. confirm_resolved=False: конфликт, решённый агентом, сначала покажи человеку.
 
+        A branch with the status RESOLVED has been shown already and needs no flag. But if main has moved
+        since and an agent resolves something again, the person has not seen that result yet.
+
         locked=True, если папку уже держит запуск, из которого вызвано слияние.
+        drop_files=True: of two versions of a file that looks like a secret keep the one in the project folder.
         """
         if not self._merge_lock.acquire(blocking=False):
             raise VibeError(t("tree.merge_busy"))
@@ -364,7 +470,12 @@ class WorktreeManager:
             self._check_main(item)
             self._save(item, status=MERGING)
             try:
-                return self._merge(item, strategy, confirm_resolved or before == RESOLVED)
+                result = self._merge(item, strategy, confirm_resolved, drop_files)
+                if item.status == MERGING:
+                    self._save(item, status=before)
+                return result
+            except proc.Interrupted:
+                return MergeResult("stopped", self._save(self.get(item.id), status=before))
             except BaseException:
                 current = self.get(item.id)
                 if current.status == MERGING:
@@ -380,41 +491,83 @@ class WorktreeManager:
         if branch != item.base_branch:
             raise VibeError(t("tree.wrong_branch", current=branch or "HEAD", base=item.base_branch))
 
-    def _merge(self, item: Worktree, strategy: str, confirmed: bool) -> MergeResult:
+    def _merge(self, item: Worktree, strategy: str, confirmed: bool, drop_files: bool) -> MergeResult:
         self.note(item, "tree.merge_start", "cyan", branch=item.branch, base=item.base_branch)
+        self._undo_cut_off_merge(item)
         gitops.snapshot(self.project, "chore(vibe): snapshot before merge")
         self._collect(item)
+        differ = self._files_differ(item, drop_files)
+        if differ:
+            return differ
         tip = gitops.head(self.project)
         if not gitops.is_ancestor(item.path, tip, "HEAD"):
             result = self._integrate(item, tip)
             if result:
                 return result
             if item.status == RESOLVED and not confirmed:
+                self._save(item, left_out=self._left_out(item))  # the agent may have left files here too
                 self.note(item, "tree.needs_confirmation", "warn", id=item.id)
                 return MergeResult("needs_confirmation", item)
-        root = gitops.top_level(self.project)
-        message = _commit_message(item)
-        if strategy == "squash":
-            gitops.run_git(["merge", "--squash", "-q", item.branch], root, check=True)
-        else:
-            gitops.run_git(gitops.commit_command(root) + ["merge", "--no-ff", "--no-commit", "-q", item.branch], root)
-        commit = None
-        if strategy != "squash" or gitops.run_git(["diff", "--cached", "--quiet"], root)[0] != 0:
-            gitops.run_git(gitops.commit_command(root) + ["commit", "--no-verify", "-q", "-m", message], root, check=True)
-            commit = gitops.head(root)
+            differ = self._files_differ(item, drop_files)
+            if differ:
+                return differ
+        self._carry_over(item)
+        commit = self._land(item, tip, strategy)
         self._close_in_main(item)
-        self._save(item, status=MERGED, error="", merge={
+        self._save(item, status=MERGED, error="", left_out=[], merge={
             "commit": commit, "previous": tip, "strategy": strategy, "at": time.time()})
         self._remove_folder(item)
         self.note(item, "tree.merged", "good", task=item.task["label"], base=item.base_branch)
         return MergeResult("merged", item)
 
+    def _land(self, item: Worktree, tip: str, strategy: str) -> Optional[str]:
+        """One commit in main with the tree of the branch. None: the branch changes nothing.
+
+        The branch contains main already, so its tree is the result. The commit is made without the index of
+        the main folder: what the person has added there with git add stays where it is.
+        """
+        root = gitops.top_level(self.project)
+        branch = gitops.head(root, item.branch)
+        if branch == tip or (strategy == "squash" and gitops.run_git(["diff", "--quiet", tip, branch], root)[0] == 0):
+            return None
+        parents = ["-p", tip] + ([] if strategy == "squash" else ["-p", branch])
+        commit = gitops.run_git(
+            gitops.commit_command(root) + ["commit-tree", branch + "^{tree}", *parents, "-m", _commit_message(item)], root,
+            check=True)[1].strip()
+        gitops.run_git(["merge", "--ff-only", "-q", commit], root, check=True)
+        return commit
+
+    def _undo_cut_off_merge(self, item: Worktree) -> None:
+        """Returns the branch to where it was before main was merged into it.
+
+        Without this a stopped merge would leave MERGE_HEAD behind, and git would refuse every next step.
+        The commit is kept in the state file, so a merge cut off by a crash or a power failure is undone too.
+        """
+        if not item.restore:
+            return
+        if _merge_in_progress(Path(item.path)):
+            gitops.run_git(["merge", "--abort"], item.path)
+        gitops.run_git(["reset", "-q", "--hard", item.restore], item.path, check=True)
+        self._save(item, restore="")
+
     def _integrate(self, item: Worktree, tip: str) -> Optional[MergeResult]:
+        self._save(item, restore=gitops.head(item.path))
+        try:
+            result = self._integrate_into(item, tip)
+            self._save(item, restore="")
+            return result
+        finally:
+            self._undo_cut_off_merge(item)
+
+    def _integrate_into(self, item: Worktree, tip: str) -> Optional[MergeResult]:
         """Вливает базу в ветку задачи. Конфликты и сломанные проверки чинит агент.
 
         None: ветка содержит базу и проверена. Иначе причина, почему слить нельзя.
         """
-        folder, before = Path(item.folder), gitops.head(item.path)
+        folder = Path(item.folder)
+        for name in gitops.new_secrets(item.path, ignored=True):
+            if gitops.has_file(item.path, tip, name):  # main has its own version, and git would not write over this one
+                (Path(item.path) / name).unlink()
         message = "chore(vibe): merge %s" % item.base_branch
         code, out, error = gitops.run_git(
             gitops.commit_command(folder) + ["merge", "--no-verify", "--no-edit", "-q", "-m", message, tip], folder)
@@ -442,8 +595,9 @@ class WorktreeManager:
                     if left:
                         failure, avoid = t("tree.markers", files=", ".join(left)), avoid + [agent]
                         continue
-            secrets = gitops.untracked_secrets(folder)
-            gitops.run_git(["add", "-A", "--", "."] + [":(exclude,literal)" + name for name in secrets], folder, check=True)
+            secrets = _unstage_secrets(item, tip)
+            gitops.run_git(["add", "-A", "--", "."] + [":(exclude,literal)" + name for name in secrets], item.path,
+                           check=True)
             if conflicts:
                 gitops.run_git(["add", "--", *(":(top,literal)" + name for name in conflicts)], folder, check=True)
             conflicts = []
@@ -462,9 +616,7 @@ class WorktreeManager:
         if report:
             item.qa = report.to_dict()
         if conflicts or failure:
-            if _merge_in_progress(folder):
-                gitops.run_git(["merge", "--abort"], folder)
-            gitops.run_git(["reset", "-q", "--hard", before], folder, check=True)
+            self._undo_cut_off_merge(item)
             status, reason = ("conflict", "tree.unresolved") if conflicts else ("qa_failed", "tree.merge_qa_failed")
             self._save(item, status=CONFLICT, error=t(reason))
             self.note(item, reason, "bad")
@@ -512,9 +664,13 @@ class WorktreeManager:
         if tasks_path.exists():
             editor = TaskFile(tasks_path)
             for task in editor.tasks:
-                if task.id == item.id and not task.done:
-                    editor.set_done(task, True)
+                if task.id == item.id:
+                    if not task.done:
+                        editor.set_done(task, True)
                     break
+            else:
+                # Its text has changed since. Is it still the same task? Only a person knows.
+                self.note(item, "tree.task_gone", "warn", task=item.task["label"])
             known = {task.key for task in editor.tasks}
             for block in item.new_tasks:
                 found = parse_tasks(block)
@@ -581,7 +737,7 @@ class WorktreeManager:
     def discard(self, worktree_id: str) -> None:
         """Удаляет ветку и папку вместе с работой. Задача в основной папке остаётся открытой."""
         item = self.get(worktree_id)
-        if item.id in self.controls:
+        if item.id in self.controls or self.working(item):
             raise VibeError(t("tree.still_running", id=item.id))
         if item.active:
             self._remove_folder(item)
@@ -597,6 +753,10 @@ class WorktreeManager:
             shutil.rmtree(item.path, ignore_errors=True)
             gitops.run_git(["worktree", "prune"], self.project)
         gitops.run_git(["branch", "-q", "-D", item.branch], self.project)
+        try:
+            self._work_lock(item).path.unlink()
+        except OSError:
+            pass
         home = Path(item.path).parent
         try:
             home.rmdir()  # удаляется только пустая
@@ -659,8 +819,9 @@ class _Parallel:
         if len(self.relay.unavailable) == len(self.relay.agents):
             raise VibeError("; ".join(self.relay.unavailable.values()))
         for item in manager.items():
-            if item.status in (RUNNING, MERGING):
-                manager._save(item, status=STOPPED if item.status == RUNNING else READY)  # след прошлого сбоя
+            # След прошлого сбоя. Но над веткой может идти и доработка, её не трогаем.
+            if item.status in (RUNNING, MERGING) and not manager.working(item):
+                manager._save(item, status=STOPPED if item.status == RUNNING else READY)
         self.relay.take_snapshot()
         while True:
             if not control.stopped and not control.paused and self.outcome.status != engine.BLOCKED:
@@ -693,19 +854,23 @@ class _Parallel:
             if len(self.running) >= self.workers or (limit and len(self.seen) >= limit):
                 return
             old = known.get(task.id)
-            if task.id in self.seen or waiting_for(task, tasks) or (old and old.status not in RESUMABLE):
+            if task.id in self.seen or waiting_for(task, tasks) or (
+                    old and (old.status not in RESUMABLE or self.manager.working(old))):
                 continue
             self.seen.add(task.id)
             item = old or self.manager.create(task)
             self.manager.note(item, "tree.start", "title", task=task.label, branch=item.branch)
-            thread = threading.Thread(target=self._work, args=(item, old is None), daemon=True)
+            thread = threading.Thread(target=self._work, args=(item,), daemon=True)
             self.running[item.id] = thread
             thread.start()
 
-    def _work(self, item: Worktree, fresh: bool) -> None:
+    def _work(self, item: Worktree) -> None:
         result: Any
         try:
-            result = self.manager.run_task(item, self.options, fresh)
+            result = self.manager.run_task(item, self.options)
+        except VibeError as exc:  # somebody has just sent this branch back: the other tasks go on
+            self.manager.note(item, "tree.failed", "bad", error=exc)
+            result = Outcome(engine.FAILED, reason=str(exc))
         except BaseException as exc:
             result = exc
         with self.changed:
@@ -726,12 +891,15 @@ class _Parallel:
     def _finished(self, item: Worktree, result: Outcome) -> None:
         if item.status == READY and self.auto_merge and not self.manager.control.stopped:
             try:
-                merged = self.manager.merge(item.id, confirm_resolved=True, locked=True)
+                merged = self.manager.merge(item.id, locked=True)
             except VibeError as exc:
                 self.manager.note(item, "tree.failed", "bad", error=exc)
                 self.outcome.finished.append(item)
                 return
-            (self.outcome.merged if merged.status == "merged" else self.outcome.failed).append(merged.worktree)
+            # Waiting for a person is not a failure: the branch is finished and can be merged.
+            waits = merged.status in ("needs_confirmation", "files_differ", "stopped")
+            group = self.outcome.merged if merged.status == "merged" else self.outcome.finished if waits else self.outcome.failed
+            group.append(merged.worktree)
         elif item.status == READY:
             self.outcome.finished.append(item)
         elif result.status == engine.BLOCKED:
@@ -752,6 +920,10 @@ def _commit_message(item: Worktree) -> str:
     return subject + "\n\n" + "\n".join(body)
 
 
+def _sum(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def _files_with_markers(root: Path, names: Sequence[str]) -> List[str]:
     """Файлы, где остались метки конфликта."""
     left = []
@@ -763,6 +935,14 @@ def _files_with_markers(root: Path, names: Sequence[str]) -> List[str]:
         if any(line.startswith((b"<<<<<<< ", b">>>>>>> ")) for line in lines):
             left.append(name)
     return left
+
+
+def _unstage_secrets(item: Worktree, ref: str) -> List[str]:
+    """New files that look like secrets and are not in ref. The agent may have run git add on them itself."""
+    names = [name for name in gitops.new_secrets(item.path) if not gitops.has_file(item.path, ref, name)]
+    if names:
+        gitops.run_git(["reset", "-q", "--", *(":(literal)" + name for name in names)], item.path)
+    return names
 
 
 def _merge_in_progress(folder: Path) -> bool:

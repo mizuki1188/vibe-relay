@@ -296,7 +296,7 @@ def list_worktrees(request: Request) -> Any:
         row: Dict[str, Any] = dict(asdict(item), files=[], additions=0, deletions=0, job=session.jobs.get(item.id),
                                    running=item.id in manager.controls)
         try:
-            files = manager.diff(item.id, 0)["files"]
+            files = manager.files(item.id)
             row.update(files=files, additions=sum(f["additions"] or 0 for f in files),
                        deletions=sum(f["deletions"] or 0 for f in files))
         except VibeError as exc:
@@ -320,9 +320,11 @@ def merge_worktree(request: Request) -> Any:
     if strategy not in ("squash", "merge"):
         raise ApiError(400, "bad_request", "strategy must be squash or merge.")
     session, confirmed = request.session(), request.get("confirm_resolved", bool, default=False)
+    drop_files = request.get("drop_files", bool, default=False)
     # Параллельный запуск сам держит папку: слияние из того же процесса ему не мешает.
     return session.job("merge", request.path["tree"], lambda manager: _merged(
-        manager.merge(request.path["tree"], strategy, confirmed, locked=session.busy and session.parallel)))
+        manager.merge(request.path["tree"], strategy, confirmed, locked=session.busy and session.parallel,
+                      drop_files=drop_files)))
 
 
 @route("POST", "/api/projects/{project}/worktrees/{tree}/send-back")

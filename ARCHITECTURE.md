@@ -34,14 +34,19 @@ The files of the project stay the source of truth about tasks: `TASKS.md`, `HAND
 - **Events instead of printing.** The engine prints nothing. It gives out a `Notice` (what happened, as a code with parameters) and an `AgentEvent` (what an agent does). Texts come from the catalog in `messages.py`, in English and Russian. The `vibe` command speaks the language from the config, English by default. The app is always in English. Prompts and journal entries follow the language of the project's own files.
 - **A task is closed only when two sides agree:** the agent ticked the box, and the checks passed. A failure unticks the box, and the end of the log goes into the next prompt. Three failed repairs in a row stop the task, so that nobody burns a limit on one error.
 - **Checks are read from `AGENTS.md`** and not from a file of our own: that section is there for the agents anyway. `vibe.toml` is for projects that need more.
+- **Waiting for a limit looks at the clock and at the cooldowns every second** instead of sleeping until the time. A cooldown removed by hand ends the wait, and so does a laptop that wakes up late.
+- **Text files keep their encoding.** Windows still has many in the old one. What is not UTF-8 is read in a guessed encoding that gives back the same bytes, so an edit changes one line and nothing else.
 - **Limits have two lists of patterns.** When a CLI ended with an error, the wide one is used. When it ended successfully but the task is open, only the strict one: otherwise a task about rate limits in the project itself would look like a limit of the agent. If the CLI prints JSON events, those come first and text second.
 - **Processes are stopped together with their children:** a process group on macOS and Linux, `taskkill /T` on Windows.
 
 ### Parallel branches
 
 - Working copies lie next to the project and not inside it, where linters, bundlers and the agents themselves would find them.
-- **Main never sees a conflict.** It is merged into the task's branch first, conflicts are resolved and checks run there, and then the finished tree lands in main as one commit. So an interrupted merge leaves nothing to repair.
-- An agent resolves the conflict, but such a merge always waits for a human, even with `--auto-merge`.
+- **Main never sees a conflict.** It is merged into the task's branch first, conflicts are resolved and checks run there, and then the finished tree lands in main as one commit. The commit the branch had before that is kept in `worktrees.json`, so a merge cut off by Stop, a crash or a power failure is undone before the next step.
+- An agent resolves the conflict, but such a merge always waits for a human, even with `--auto-merge`. If main moves after that and a new conflict comes up, the human is asked again: a yes covers only what was on the screen.
+- **The commit for main is made with `git commit-tree`** from the tree of the branch, and main moves to it with `--ff-only`. The index of the main folder is not involved, so what somebody has staged there stays staged.
+- **Files that look like secrets are in no commit,** so git cannot bring them over. They are listed in `left_out` of the branch, and a merge copies them into the project folder. It never overwrites another version there: that is a question for a human. `copied` holds the checksums of the files that vibe-relay put into the working copy itself, so that an untouched copy is not taken for the work of an agent.
+- **Whoever works on a branch holds its lock,** `.vibe_logs/tree-<id>.lock`. The status in `worktrees.json` says what was going on, the lock says whether it still is, in any process. So a run does not touch a branch that was sent back from the app, and `vibe discard` does not delete a folder under a working agent.
 - `TASKS.md` and `HANDOFF.md` are not part of a task's branch. They would conflict every time, so vibe-relay carries new entries and new tasks over itself.
 - A rollback is a revert commit. History is never rewritten.
 

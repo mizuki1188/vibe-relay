@@ -148,7 +148,7 @@ vibe-relay starts the original CLIs with the account you signed in with. It does
 - **Token on every request.** A new random token is made at each start and kept in a file that only your user can read. Requests from other websites are refused by their `Origin`, and DNS rebinding by the `Host` header.
 - **No cloud, no telemetry.** vibe-relay has no server and sends nothing out. Token counts and costs are kept in an SQLite file on your computer. The CLIs talk to their own providers, as they do without vibe-relay.
 - **Agents run with limited rights by default:** Claude Code in `auto` mode, Codex in its `workspace-write` sandbox, Antigravity CLI with permission to edit files only. Aider and OpenCode have no sandbox. [Details](docs/guide.md#what-agents-may-do).
-- **Secrets stay out of safety commits.** New files that look like secrets (`.env`, `*.pem`, `credentials.json`) are skipped, and you get a warning.
+- **Secrets stay out of commits.** New files that look like secrets (`.env`, `*.pem`, `credentials.json`) are skipped, and you get a warning. If an agent made such a file on a branch, merging puts it into your folder and leaves it uncommitted.
 - **Transparent builds.** Every installer is built by [GitHub Actions](.github/workflows/release.yml) from this repository, and each release comes with `SHA256SUMS.txt`. You can also [build it yourself](CONTRIBUTING.md#build-the-desktop-app).
 
 ## Platform support

@@ -4,6 +4,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 from tests.support import EngineCase
 from vibe_relay import engine, store
@@ -68,6 +69,29 @@ class OptionsTest(EngineCase):
         outcome = self.run_engine(wait=True)
         self.assertEqual((outcome.status, outcome.agent), (engine.DONE, "codex"))
         self.assertIn("run.waiting", self.codes())
+
+    def test_removed_cooldown_ends_the_wait(self):
+        self.tasks("[code] Задача")
+        with self.in_env():
+            for name in ("claude", "codex"):
+                store.CooldownStore().set(name, time.time() + 600, "лимит")
+        join = self.start_engine(engine.Control(), wait=True)
+        self.wait_for(lambda: "run.waiting" in self.codes())
+        store.CooldownStore().reset(["codex"])
+        outcome = join(20)
+        self.assertEqual((outcome.status, outcome.agent), (engine.DONE, "codex"))
+
+    def test_sleep_of_the_computer_counts_as_waiting(self):
+        self.tasks("[code] Задача")
+        with self.in_env():
+            for name in ("claude", "codex"):
+                store.CooldownStore().set(name, time.time() + 600, "лимит")
+        join = self.start_engine(engine.Control(), wait=True)
+        self.wait_for(lambda: "run.waiting" in self.codes())
+        real = time.time
+        # Пока компьютер спит, монотонные часы на macOS и Linux стоят, а обычные идут.
+        with mock.patch("time.time", lambda: real() + 700):
+            self.assertEqual(join(20).status, engine.DONE)
 
     def test_stop_while_waiting(self):
         self.tasks("[code] Задача")

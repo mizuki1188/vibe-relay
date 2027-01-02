@@ -51,6 +51,8 @@ class LanguageTest(ProjectCase):
             self.assertEqual(i18n.project_language(path), i18n.language())
             (path / "TASKS.md").write_text("- [ ] [code] Сделать\n", "utf-8")
             self.assertEqual(i18n.project_language(path), "ru")
+            (path / "TASKS.md").write_bytes("- [ ] [code] Сделать\n".encode("utf-16"))
+            self.assertEqual(i18n.project_language(path), "ru")
             (path / "AGENTS.md").write_text(templates.AGENTS_MD_EN, "utf-8")
             self.assertEqual(i18n.project_language(path), "en")
             (path / "AGENTS.md").write_text(templates.AGENTS_MD, "utf-8")

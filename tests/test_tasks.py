@@ -1,10 +1,11 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from vibe_relay import templates
+from vibe_relay import tasks as tasks_module, templates
 from vibe_relay.handoff import latest_entry
-from vibe_relay.tasks import count_open_by_tag, is_completed, open_tasks, parse_tasks, read_text
+from vibe_relay.tasks import TaskFile, count_open_by_tag, is_completed, open_tasks, parse_tasks, read_text, write_text
 
 
 class ParseTasksTest(unittest.TestCase):
@@ -68,12 +69,44 @@ class ParseTasksTest(unittest.TestCase):
         self.assertTrue(is_completed(before[0], before, after))
         self.assertFalse(is_completed(before[0], before, before))
 
+    def test_reworded_task_is_still_open(self):
+        before = parse_tasks("- [ ] [code] Сделать А\n- [ ] [code] Сделать Б\n")
+        reworded = parse_tasks("- [ ] [code] Сделать А (осталось проверить)\n- [ ] [code] Сделать Б\n")
+        self.assertFalse(is_completed(before[0], before, reworded))
+        ticked = parse_tasks("- [x] [code] Сделать А, готово\n- [ ] [code] Сделать Б\n- [ ] [code] Сделать В\n")
+        self.assertTrue(is_completed(before[0], before, ticked), "закрыта, хотя добавлена новая")
+        removed = parse_tasks("- [ ] [code] Сделать Б\n")
+        self.assertTrue(is_completed(before[0], before, removed), "готовую строку агент удалил")
+
     def test_encodings(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "TASKS.md"
             for encoding in ("utf-8", "utf-8-sig", "utf-16"):
                 path.write_bytes("- [ ] [code] Привет\r\n".encode(encoding))
                 self.assertEqual(parse_tasks(read_text(path))[0].title, "Привет", encoding)
+
+    def test_an_old_windows_file_keeps_its_bytes(self):
+        text = "- [ ] [code] Починить вход — «срочно»\r\n- [ ] Ещё\r\n"
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(tasks_module, "_SYSTEM_ENCODING", ()):
+            path = Path(folder) / "TASKS.md"
+            for encoding, source in (("cp1251", text), ("cp1252", "- [ ] Caf\xe9 \u2013 d\xe9j\xe0 vu\r\n- [ ] B\r\n")):
+                path.write_bytes(source.encode(encoding))
+                editor = TaskFile(path)
+                editor.set_done(editor.tasks[1], True)
+                editor.save()
+                lines = source.encode(encoding).split(b"\r\n")
+                self.assertEqual(path.read_bytes(), b"\r\n".join([lines[0], lines[1].replace(b"[ ]", b"[x]"), b""]))
+            path.write_bytes(text.encode("cp1251"))
+            write_text(path, read_text(path) + "- [ ] 🚀\n")
+            self.assertEqual(path.read_bytes().decode("utf-8"), text + "- [ ] 🚀\r\n", "в cp1251 такого знака нет")
+
+    def test_a_broken_byte_does_not_change_the_encoding(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "TASKS.md"
+            path.write_bytes("- [ ] Привет".encode() + b"\xd0\n")
+            self.assertEqual(read_text(path), "- [ ] Привет\ufffd\n")
+            path.write_bytes("- [ ] \ufffd\ufffd\n".encode())  # version 2.0.0 left such files behind
+            self.assertEqual(read_text(path), "- [ ] \ufffd\ufffd\n")
 
 
 class LatestEntryTest(unittest.TestCase):

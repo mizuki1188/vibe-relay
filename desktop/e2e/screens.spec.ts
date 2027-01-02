@@ -38,11 +38,14 @@ test("add a folder, create the relay files, edit them and reorder tasks", async 
 
   await test.step("move with the keyboard", async () => {
     const handle = page.getByRole("button", { name: "Move “Three”" });
+    const spoken = page.locator("[id^=DndLiveRegion]");
     await handle.focus();
     await page.keyboard.press("Space");
     await expect(handle).toHaveAttribute("aria-pressed", "true");
+    // The list is measured and starts to listen to the arrows a moment later. An arrow pressed before that is lost.
+    await expect(spoken).toContainText("“Three” moved to position 1 of 3.");
     await page.keyboard.press("ArrowDown");
-    await expect(page.locator("[id^=DndLiveRegion]")).toContainText("“Three” moved to position 2 of 3.");
+    await expect(spoken).toContainText("“Three” moved to position 2 of 3.");
     await page.waitForTimeout(300);
     await page.keyboard.press("Space");
     await expect.poll(() => relay.read("new game/TASKS.md")).toBe("# TASKS\n\n- [ ] [code] One\n- [ ] [code] Three\n- [ ] [code] Two\n");

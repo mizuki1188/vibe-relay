@@ -134,6 +134,13 @@ class EditTest(unittest.TestCase):
         self.assertLess(text.index("## Раздел"), text.index("План"))
         self.assertIn("План {#plan}\n      подробность плана\n\n      ещё подробность\nОбычный текст", text)
 
+    def test_unusual_line_breaks_do_not_shift_the_edit(self):
+        self.path.write_bytes("Текст\u2028из браузера\f\n- [ ] А\u2028хвост\n- [ ] Б\n".encode("utf-8"))
+        editor = TaskFile(self.path)
+        editor.set_done(editor.tasks[1], True)
+        editor.save()
+        self.assertEqual(self.path.read_bytes().decode("utf-8").split("\n")[1:3], ["- [ ] А\u2028хвост", "- [x] Б"])
+
     def test_bad_edits(self):
         for action, code in ((lambda e: e.update("нет"), "task_missing"), (lambda e: e.update("plan", title="  "), "empty_title"),
                              (lambda e: e.update("plan", tag="boss"), "bad_tag"), (lambda e: e.reorder(["plan"]), "order_mismatch")):

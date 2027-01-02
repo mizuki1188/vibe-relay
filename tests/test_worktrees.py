@@ -8,7 +8,7 @@ import unittest.mock
 
 from tests.helpers import FAKE_WORKER
 from tests.support import EngineCase
-from vibe_relay import engine, templates, worktree_manager
+from vibe_relay import engine, gitops, proc, templates, worktree_manager
 from vibe_relay.store import CooldownStore, VibeError, load_config
 from vibe_relay.tasks import load_tasks
 
@@ -189,6 +189,17 @@ class ParallelTest(WorktreeCase):
         self.assertIn("exit 7", outcome.failed[0].error)
         self.assertEqual(self.workers(), [])
 
+    def test_failed_setup_is_done_again(self):
+        python, network = '"%s"' % sys.executable, self.temp / "network"
+        self.write("vibe.toml", "[worktree]\nsetup = '''%s -c \"import os, sys; os.path.exists(r'%s') or sys.exit('no network'); "
+                                "open('ready.txt', 'w').close()\"'''\n[qa]\ncommands = ['''%s -c \"open('ready.txt')\"''']\n"
+                   % (python, network, python))
+        self.tasks("[code] Раз <<write a.txt: a>>")
+        self.assertIn("no network", self.parallel(1).failed[0].error)
+        network.write_text("")
+        self.assertEqual(len(self.parallel(1).finished), 1)
+        self.assertEqual(len(self.workers()), 1, "агента без зависимостей не запускали")
+
     def test_project_in_a_subfolder(self):
         sub = self.project / "bot"
         sub.mkdir()
@@ -289,6 +300,27 @@ class MergeTest(WorktreeCase):
         self.assertIn("СЛИЯНИЕ ВЕТОК", prompt)
         self.assertIn("- app.txt", prompt)
 
+    def test_auto_merge_leaves_a_resolved_conflict_to_a_person(self):
+        self.tasks("[code] Раз <<meet 2>> <<append app.txt: четыре>>", "[code] Два <<meet 2>> <<append app.txt: пять>>")
+        outcome = self.parallel(2, auto_merge=True)
+        self.assertIn("tree.resolving", self.codes())
+        self.assertEqual((len(outcome.merged), len(outcome.finished), len(outcome.failed)), (1, 1, 0))
+        self.assertEqual(sorted(item.status for item in self.items()), ["merged", "resolved"])
+        self.assertEqual(len(self.read("app.txt").split()), 4, "в main попала только ветка без конфликта")
+
+    def test_a_new_conflict_needs_a_new_confirmation(self):
+        ids = self.ready("[code] Раз <<append app.txt: четыре>>", "[code] Два <<append app.txt: пять>>",
+                         "[code] Три <<append app.txt: шесть>>")
+        with self.in_env():
+            manager = self.manager()
+            manager.merge(ids["Раз"])
+            self.assertEqual(manager.merge(ids["Два"]).status, "needs_confirmation")
+            manager.merge(ids["Три"], confirm_resolved=True)  # main ушёл вперёд, пока человек смотрел дифф
+            self.assertEqual(manager.merge(ids["Два"]).status, "needs_confirmation")
+            self.assertNotIn("пять", self.read("app.txt"))
+            self.assertEqual(manager.merge(ids["Два"]).status, "merged")
+        self.assertIn("пять", self.read("app.txt"))
+
     def test_unresolved_conflict_leaves_everything_as_it_was(self):
         ids = self.ready("[code] Раз <<append app.txt: четыре>>", "[code] Два <<append app.txt: пять>>")
         with self.in_env():
@@ -303,6 +335,38 @@ class MergeTest(WorktreeCase):
             self.assertEqual(self.git("rev-parse", "vibe/task-" + ids["Два"]), before)
             self.assertEqual(self.git("status", "--porcelain", cwd=result.worktree.folder).strip(), "")
             self.assertEqual(manager.merge(ids["Два"], confirm_resolved=True).status, "merged", "вторая попытка возможна")
+
+    def stopped_merge(self):
+        """Человек нажал «Стоп», пока агент решал конфликт. Возвращает id этой задачи."""
+        ids = self.ready("[code] Раз <<append app.txt: четыре>>", "[code] Два <<append app.txt: пять>>")
+        name, real = ids["Два"], worktree_manager.runner.run_agent
+        manager = self.manager()
+        manager.merge(ids["Раз"])
+
+        def stop_first(*args, **kwargs):
+            manager.controls[name].stop()
+            return real(*args, **kwargs)
+
+        with unittest.mock.patch.object(worktree_manager.runner, "run_agent", stop_first):
+            self.assertEqual(manager.merge(name).status, "stopped")
+        self.assertEqual(manager.get(name).status, "ready")
+        return name
+
+    def test_stop_during_a_merge_leaves_the_branch_usable(self):
+        with self.in_env():
+            name = self.stopped_merge()
+            folder = self.trees / ("task-" + name)
+            self.assertEqual(self.git("status", "--porcelain", cwd=folder).strip(), "")
+            self.assertEqual(self.manager().merge(name).status, "needs_confirmation")
+            self.assertEqual(self.manager().merge(name).status, "merged")
+
+    def test_a_merge_cut_off_by_a_crash_is_undone_later(self):
+        with self.in_env():
+            with unittest.mock.patch.object(worktree_manager.WorktreeManager, "_undo_cut_off_merge"):
+                name = self.stopped_merge()
+            self.assertIn("UU app.txt", self.git("status", "--porcelain", cwd=self.trees / ("task-" + name)))
+            self.assertEqual(self.manager().send_back(name, "Доделай").status, engine.DONE)
+            self.assertEqual(self.manager().get(name).status, "ready")
 
     def test_resolution_that_breaks_the_checks_is_rejected(self):
         ids = self.ready("[code] Раз <<append app.txt: четыре>>", "[code] Два <<append app.txt: пять>>")
@@ -404,6 +468,157 @@ class MergeTest(WorktreeCase):
         self.assertFalse(self.trees.exists())
         self.assertIn("- [ ]", self.read("TASKS.md"))
         self.assertEqual(self.git("branch", "--list", "vibe/*").strip(), "")
+
+    def test_discard_does_not_take_the_folder_from_a_working_agent(self):
+        self.tasks("[code] Раз <<write a.txt: a>> <<sleep 60>>")
+        process = proc.spawn([sys.executable, "-m", "vibe_relay", "run", "--parallel", "2"], str(self.project), self.env())
+        name = self.ids()["Раз"]
+        file = self.trees / ("task-" + name) / "a.txt"
+        try:
+            self.wait_for(file.exists, 30)
+            self.assertIn("ещё работает агент", self.vibe("discard", name, code=1))
+            self.assertTrue(file.exists())
+        finally:
+            proc.kill_tree(process, 10)
+            process.communicate()
+        self.vibe("discard", name)
+        self.assertFalse(file.exists())
+
+    def test_files_that_look_like_secrets_are_not_lost(self):
+        self.write(".gitignore", ".env\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "ignore")
+        name = self.ready("[code] Раз <<write a.txt: a>> <<write .npmrc: registry>> <<write certs/dev.pem: PEM>> <<write .env: KEY=1>>")["Раз"]
+        item = self.items()[0]
+        self.assertEqual({row["path"]: row["clash"] for row in item.left_out}, {".npmrc": False, "certs/dev.pem": False, ".env": False})
+        self.assertIn("tree.left_out", self.codes())
+        self.assertIn("certs/dev.pem", self.vibe("diff", name))
+        self.assertIn("certs/dev.pem", self.vibe("worktrees"))
+        with self.in_env():
+            self.assertEqual(self.manager().merge(name).status, "merged")
+        self.assertEqual((self.read(".npmrc"), self.read("certs/dev.pem"), self.read(".env")), ("registry\n", "PEM\n", "KEY=1\n"))
+        self.assertNotIn("dev.pem", self.git("log", "--stat", "--format="), "в историю git они не попали")
+
+    def test_another_version_of_a_secret_waits_for_a_person(self):
+        self.write(".npmrc", "моё")
+        name = self.ready("[code] Раз <<write a.txt: a>> <<write .npmrc: от агента>>")["Раз"]
+        self.assertEqual(self.items()[0].left_out, [{"path": ".npmrc", "clash": True}])
+        output = self.vibe("merge", name, code=1)
+        self.assertIn("--drop-files", output)
+        self.assertEqual(self.items()[0].status, "ready")
+        self.assertEqual((self.trees / ("task-" + name) / ".npmrc").read_text("utf-8"), "от агента\n")
+        self.assertFalse((self.project / "a.txt").exists())
+        self.vibe("merge", name, "--drop-files")
+        self.assertEqual((self.read(".npmrc"), self.read("a.txt")), ("моё", "a\n"))
+
+    def test_base_version_is_read_in_its_own_encoding(self):
+        """Иначе каждая задача ветки выглядела бы новой, и слияние дописало бы их в TASKS.md ещё раз."""
+        text = "- [ ] [code] Починить вход\n"
+        (self.project / "TASKS.md").write_bytes(text.encode("utf-16"))
+        self.git("add", "-A")
+        self.git("commit", "-qm", "utf-16")
+        self.assertEqual(gitops.file_at(self.project, "HEAD", "TASKS.md"), text)
+
+    def test_untouched_copy_of_a_secret_is_not_the_work_of_the_agent(self):
+        self.write(".gitignore", ".env*\n")
+        self.write(".env", "A=1")
+        self.write(".env.local", "B=1")
+        self.write("vibe.toml", "[worktree]\ncopy = ['.env', '.env.local']\n")
+        name = self.ready("[code] Раз <<write a.txt: a>> <<append .env.local: C=1>>")["Раз"]
+        self.write(".env", "A=2")  # человек поменял свой файл, пока ветка ждала
+        with self.in_env():
+            result = self.manager().merge(name)
+        self.assertEqual((result.status, result.detail), ("files_differ", ".env.local"))
+
+    def test_question_about_files_does_not_hide_the_one_about_a_conflict(self):
+        ids = self.ready("[code] Раз <<append app.txt: четыре>>", "[code] Два <<append app.txt: пять>>")
+        clash = [{"path": ".npmrc", "clash": True}]  # как будто файл создал агент, который решал конфликт
+        with self.in_env():
+            manager = self.manager()
+            manager.merge(ids["Раз"])
+            with unittest.mock.patch.object(manager, "_left_out", side_effect=[[], clash, clash]):
+                self.assertEqual([manager.merge(ids["Два"]).status for _ in range(2)], ["needs_confirmation", "files_differ"])
+
+    def test_secret_added_by_the_agent_stays_out_when_main_is_merged_in(self):
+        ids = self.ready("[code] Раз <<append app.txt: четыре>>", "[code] Два <<append app.txt: пять>> <<write .npmrc: registry>>")
+        self.git("add", "-f", ".npmrc", cwd=self.trees / ("task-" + ids["Два"]))
+        with self.in_env():
+            manager = self.manager()
+            manager.merge(ids["Раз"])
+            self.write("certs.pem", "этот файл человек сам положил в git")
+            self.git("add", "-f", "certs.pem")
+            self.git("commit", "-qm", "cert")
+            self.assertEqual(manager.merge(ids["Два"], confirm_resolved=True).status, "merged")
+        self.assertEqual(self.read(".npmrc"), "registry\n")
+        self.assertEqual(self.git("ls-files", ".npmrc", "certs.pem").split(), ["certs.pem"])
+
+    def test_main_got_its_own_version_of_a_secret(self):
+        name = self.ready("[code] Раз <<write a.txt: a>> <<write dev.pem: от агента>>")["Раз"]
+        self.write("dev.pem", "моё")
+        self.git("add", "-f", "dev.pem")
+        self.git("commit", "-qm", "cert")
+        with self.in_env():
+            manager = self.manager()
+            self.assertEqual(manager.merge(name).status, "files_differ")
+            self.assertEqual(manager.merge(name, drop_files=True).status, "merged")
+        self.assertEqual((self.read("dev.pem"), self.read("a.txt")), ("моё", "a\n"))
+
+    def test_work_outside_a_subfolder_project_is_merged_too(self):
+        sub = self.project / "bot"
+        sub.mkdir()
+        self.write("TASKS.md", "- [ ] [code] Раз <<write a.txt: a>> <<append ../app.txt: четыре>> <<write ../new.txt: n>>\n", cwd=sub)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "sub")
+        self.vibe("run", "--parallel", "2", "--auto-merge", cwd=sub)
+        self.assertEqual((self.read("app.txt").split()[-1], self.read("new.txt")), ("четыре", "n\n"))
+
+    def test_merge_takes_only_the_branch(self):
+        """Проект в подпапке, а рядом лежит то, что человек уже добавил через git add."""
+        sub = self.project / "bot"
+        sub.mkdir()
+        self.write("TASKS.md", "- [ ] [code] Раз <<write a.txt: a>>\n", cwd=sub)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "sub")
+        self.vibe("run", "--parallel", "2", cwd=sub)
+        self.write("своё.txt", "не готово")
+        self.git("add", "своё.txt")
+        name = load_tasks(sub / "TASKS.md")[0].id
+        self.vibe("merge", name, cwd=sub)
+        self.assertEqual(self.git("show", "--name-only", "--format=", "HEAD~1").split(), ["bot/a.txt"])
+        self.assertEqual(self.git("status", "--porcelain").strip(), "A  своё.txt")
+
+    def test_changed_task_is_left_to_a_person(self):
+        name = self.ready("[code] Раз <<write a.txt: a>>")["Раз"]
+        self.write("TASKS.md", self.read("TASKS.md").replace("Раз ", "Раз, но иначе "))
+        with self.in_env():
+            self.assertEqual(self.manager().merge(name).status, "merged")
+        self.assertIn("tree.task_gone", self.codes())
+        self.assertIn("- [ ] [code] Раз, но иначе", self.read("TASKS.md"))
+
+    def test_list_of_branches_does_not_read_merged_ones_again(self):
+        ids = self.ready("[code] Раз <<append app.txt: четыре>>", "[code] Два <<write b.txt: b>>")
+        with self.in_env():
+            manager = self.manager()
+            manager.merge(ids["Раз"])
+            for name in ids.values():
+                self.assertEqual(manager.files(name), manager.diff(name)["files"])
+            self.assertEqual(manager.files(ids["Раз"])[0]["path"], "app.txt")
+            with unittest.mock.patch.object(gitops, "run_git", side_effect=AssertionError):
+                self.assertEqual(manager.files(ids["Раз"])[0]["additions"], 1)
+
+    def test_diff_does_not_depend_on_git_settings(self):
+        name = self.ready("[code] Раз <<append app.txt: четыре>>")["Раз"]
+        for setting in ("diff.noprefix", "diff.mnemonicPrefix"):
+            self.git("config", setting, "true")
+            with self.in_env():
+                self.assertIn("--- a/app.txt\n+++ b/app.txt\n", self.manager().diff(name)["diff"], setting)
+
+    def test_empty_change_with_history(self):
+        name = self.ready("[code] Ничего не менять")["Ничего не менять"]
+        with self.in_env():
+            result = self.manager().merge(name, "merge")
+        self.assertEqual(result.status, "merged")
+        self.assertIn("[x]", self.read("TASKS.md"))
 
     def test_empty_change(self):
         name = self.ready("[code] Ничего не менять")["Ничего не менять"]

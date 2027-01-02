@@ -52,6 +52,15 @@ class ParseCommandsTest(unittest.TestCase):
     def test_comment_line_labels_the_next_command(self):
         self.check("## Commands\n```\n# run the tests\nmake verify\n```\n", ("tests", "make verify"))
 
+    def test_watch_mode_never_ends(self):
+        self.check("## Commands\n- Tests: `npm test -- --watch`, `npx vitest watch`, `jest --watchAll`, `npm run test:watch`\n"
+                   "- Tests without it: `ng test --watch=false`, `karma start --no-watch`, `pytest tests/watch`\n",
+                   ("tests", "ng test --watch=false"), ("tests", "karma start --no-watch"), ("tests", "pytest tests/watch"))
+
+    def test_a_document_is_not_a_command(self):
+        self.check("## Commands\n- Tests: `npm test`, see `docs/testing.md` and `vitest.config.json`\n- Setup: `INSTALL.txt`\n",
+                   ("tests", "npm test"))
+
 
 class PlanTest(unittest.TestCase):
     def setUp(self):
@@ -72,6 +81,13 @@ class PlanTest(unittest.TestCase):
                          [("tests", "a", 900.0), ("tests 2", "b", 900.0)])
         self.assertEqual(plan.source, "AGENTS.md")
         self.assertEqual(load_worktree_setup(self.folder).commands, ["npm ci"])
+
+    def test_a_folder_is_not_a_command(self):
+        (self.folder / "packages" / "api").mkdir(parents=True)
+        (self.folder / "git").mkdir()  # a folder may also have the name of a real command
+        self.write("AGENTS.md", "## Commands\n- Tests: `npm test` in `packages/api`\n- Lint: `git`\n- Setup: `packages/api`\n")
+        self.assertEqual([check.command for check in load_qa_plan(self.folder, DEFAULTS).checks], ["npm test", "git"])
+        self.assertEqual(load_worktree_setup(self.folder).commands, [])
 
     def test_vibe_toml_wins(self):
         self.write("AGENTS.md", "## Команды\n- Установка: `npm ci`\n- Тесты: `a`\n")

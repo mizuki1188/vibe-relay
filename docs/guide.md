@@ -37,7 +37,7 @@ After every task vibe-relay runs the commands from the Commands section of `AGEN
 - Linter: `npm run lint`
 ```
 
-Install commands and commands that never end (`dev`, `watch`, `serve`) are not used as checks. If you need more control, put a `vibe.toml` into the project. It takes priority:
+Install commands and commands that never end (`npm run dev`, `npm test -- --watch`, `vitest watch`) are not used as checks, nor are documents and folders named in the same line. If you need more control, put a `vibe.toml` into the project. It takes priority:
 
 ```toml
 [qa]
@@ -52,7 +52,7 @@ setup = ["npm ci"]  # prepares each parallel working copy
 copy = [".env"]     # files that are not in git, but the project needs them
 ```
 
-Without `setup`, each copy is prepared with the install commands from `AGENTS.md`. Instead of installing into every copy you can share one folder: `link = ["node_modules"]`. Do not combine it with `npm ci`, which empties the folder that the link points to.
+Without `setup`, each copy is prepared with the install commands from `AGENTS.md`. If that fails, the next run prepares the copy again before an agent gets it. Instead of installing into every copy you can share one folder: `link = ["node_modules"]`. Do not combine it with `npm ci`, which empties the folder that the link points to.
 
 Turn the gate off with `vibe run --no-qa` for one run, or with `enabled = false` in `[qa]`.
 
@@ -69,11 +69,12 @@ Turn the gate off with `vibe run --no-qa` for one run, or with `enabled = false`
 | `vibe run --no-qa` | no checks after the tasks |
 | `vibe run --dry-run [--simulate-limit codex]` | shows the plan, and what happens at a limit |
 | `vibe status` | cooldowns, tasks left, the latest journal entry |
-| `vibe reset-cooldown [claude\|codex\|all]` | removes a cooldown by hand |
+| `vibe reset-cooldown [claude\|codex\|all]` | removes a cooldown by hand, a run that waits for it goes on at once |
 | `vibe agents [enable\|disable NAME]` | lists, connects and turns off CLIs |
 | `vibe stats [--project PATH] [--days 7] [--json]` | tokens, money and time by agent |
 | `vibe worktrees` | working copies of parallel tasks |
-| `vibe diff ID`, `vibe merge ID [--keep-history]` | look at a finished task and merge it, as one commit by default |
+| `vibe diff ID` | shows what a finished task changed |
+| `vibe merge ID [--keep-history] [--drop-files]` | merges it, as one commit by default. For `--drop-files` see [Files that look like secrets](#files-that-look-like-secrets) |
 | `vibe send-back ID "comment"`, `vibe discard ID` | return the work to an agent, or throw it away |
 | `vibe rollback ID` | undoes a merge with a revert commit |
 | `vibe worktree BRANCH` | a neighbouring folder for your own parallel work |
@@ -135,6 +136,16 @@ Flags like `--dangerously-skip-permissions` remove the protection completely. Us
 ## Git
 
 If the project is a git repository with uncommitted changes, vibe-relay makes a safety commit before each task, so the work of an agent can always be undone. All your uncommitted changes in the folder go into it, except new files that look like secrets. Git hooks and commit signing are off for this commit. During an unfinished merge or rebase nothing is started. The changes of the last task stay uncommitted for you to check.
+
+### Files that look like secrets
+
+New files such as `.env`, `.npmrc`, `*.pem` or `credentials.json` never go into a commit of vibe-relay, not even after `git add`. If you want one in git, commit it yourself.
+
+If an agent makes such a file on a parallel branch, **Review**, `vibe worktrees` and `vibe diff` name it. Merging puts it into your project folder, uncommitted. If that folder already has another version of the file, nothing is merged and the working copy stays until you decide: take what you need from it, then confirm in the app or run `vibe merge ID --drop-files`. Your version stays, the agent's is deleted. Files from `copy` that the agent did not change are left alone.
+
+### When a merge stops halfway
+
+If you stop a merge, or the computer goes down in the middle of it, the branch goes back to where it was. Merge it again. After a conflict that no agent could resolve you can do the same, or send the branch back with a comment.
 
 ## Troubleshooting
 

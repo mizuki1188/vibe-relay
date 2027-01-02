@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import re
+import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -81,7 +82,7 @@ def load_qa_plan(project: Path, defaults: Mapping[str, Any]) -> QaPlan:
         return QaPlan(checks, TOML_NAME, enabled)
     agents = Path(project) / "AGENTS.md"
     if agents.is_file():
-        found = [(kind, command) for kind, command in parse_commands(read_text(agents)) if kind != "install"]
+        found = [(kind, command) for kind, command in _listed(agents) if kind != "install"]
         return QaPlan([Check(kind, command, timeout) for kind, command in _numbered(found)],
                       "AGENTS.md" if found else "", enabled)
     return QaPlan([], "", enabled)
@@ -97,8 +98,14 @@ def load_worktree_setup(project: Path) -> WorktreeSetup:
     )
     agents = Path(project) / "AGENTS.md"
     if "setup" not in section and agents.is_file():
-        setup.commands = [command for kind, command in parse_commands(read_text(agents)) if kind == "install"]
+        setup.commands = [command for kind, command in _listed(agents) if kind == "install"]
     return setup
+
+
+def _listed(agents: Path) -> List[Tuple[str, str]]:
+    """Commands of AGENTS.md without the folders it mentions: "Tests: `npm test` in `packages/api`"."""
+    return [(kind, command) for kind, command in parse_commands(read_text(agents))
+            if not (agents.parent / command).is_dir() or shutil.which(command)]
 
 
 def _bad(project: Path, name: str, expected: str) -> None:
@@ -153,7 +160,10 @@ _KINDS = [
     ("build", re.compile(r"сборк|собрать|\bbuild\b|compile|компил", re.IGNORECASE)),
 ]
 # Команды, которые не завершаются сами: проверкой они быть не могут.
-_ENDLESS_RE = re.compile(r"--watch\b|\bwatch\b|\b(?:dev|serve|start|preview)\b", re.IGNORECASE)
+_WATCH_RE = re.compile(r"(?:^|--|:|(?<!-k)\s)watch(?:-?all)?(?![\w./-])(?![=\s]+false\b)", re.IGNORECASE)
+_ENDLESS_RE = re.compile(r"\b(?:dev|serve|start|preview)\b", re.IGNORECASE)
+# "Tests: see `docs/testing.md`"
+_DOCUMENT_RE = re.compile(r"^\S+\.(?:md|markdown|rst|adoc|txt|html?|json|ya?ml|toml|ini|cfg|xml)$", re.IGNORECASE)
 _PLACEHOLDER_RE = re.compile(r"^(?:\.{2,}|…|<[^<>]*>|-+|n/?a|todo|tbd)$", re.IGNORECASE)
 
 
@@ -169,7 +179,7 @@ def parse_commands(text: str) -> List[Tuple[str, str]]:
             command = command.strip()
             if command.startswith("$ "):
                 command = command[2:].strip()
-            if not command or _PLACEHOLDER_RE.match(command):
+            if not command or any(regex.search(command) for regex in (_PLACEHOLDER_RE, _DOCUMENT_RE, _WATCH_RE)):
                 continue
             kind = _classify(label, comment, command)
             if kind and (kind, command) not in found:

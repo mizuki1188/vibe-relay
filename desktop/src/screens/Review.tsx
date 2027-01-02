@@ -171,7 +171,7 @@ function Branch({ project, tree }: { project: ProjectDetails; tree: Worktree }) 
   const working = tree.running || tree.status === "running";
   const diff = useDiff(project.id, tree.id, working);
   const [mode, setMode] = useState<DiffMode>(() => (localStorage.getItem("diff.mode") === "split" ? "split" : "unified"));
-  const [dialog, setDialog] = useState<"send" | "discard" | "rollback" | null>(null);
+  const [dialog, setDialog] = useState<"send" | "discard" | "rollback" | "squash" | "merge" | null>(null);
   const base = `/api/projects/${enc(project.id)}/worktrees/${enc(tree.id)}`;
   // Итог долгой работы приходит событием, уведомление показывает общий обработчик.
   const act = useAction(({ path, body }: { path: string; body?: object }, client) =>
@@ -179,9 +179,12 @@ function Branch({ project, tree }: { project: ProjectDetails; tree: Worktree }) 
   const stop = useAction(() => api.post("/api/stop", { project_id: project.id, worktree: tree.id }));
   const busy = Boolean(tree.job) || tree.running || tree.status === "merging" || working;
   const agent = tree.agent || project.run.active.find((item) => item.branch === tree.branch)?.agent;
-  const mergeable = tree.status === "ready" || tree.status === "resolved";
+  // After a failed merge the branch is as it was, and a person may try again.
+  const mergeable = tree.status === "ready" || tree.status === "resolved" || tree.status === "conflict";
   const finished = tree.status === "merged" || tree.status === "rolled_back";
-  const merge = (strategy: "squash" | "merge"): void => act.mutate({ path: "/merge", body: { strategy, confirm_resolved: tree.status === "resolved" } });
+  const names = (clash: boolean): string => tree.left_out.filter((file) => file.clash === clash).map((file) => file.path).join(", ");
+  const [carried, clashing] = [names(false), names(true)];
+  const merge = (strategy: "squash" | "merge"): void => (clashing ? setDialog(strategy) : act.mutate({ path: "/merge", body: { strategy } }));
   const failed = tree.qa?.results.filter((check) => check.exit_code !== 0 || check.timed_out) ?? [];
   return (
     <section aria-label={tree.task.title} className="flex min-h-0 flex-col">
@@ -251,6 +254,12 @@ function Branch({ project, tree }: { project: ProjectDetails; tree: Worktree }) 
             The agent also found {plural(tree.new_tasks.length, "new task")}. Merging adds {tree.new_tasks.length === 1 ? "it" : "them"} to TASKS.md.
           </Note>
         )}
+        {!finished && carried && <Note tone="warn">Files that look like secrets stay out of the commit: {carried}. Merging puts them into the project folder.</Note>}
+        {!finished && clashing && (
+          <Note tone="warn">
+            The project folder has other versions of these files: {clashing}. The agent's versions are in {tree.path} and stay out of the commit. Take what you need from there before you merge.
+          </Note>
+        )}
         <div className="flex items-center justify-between">
           <p className="text-ink-2">
             {plural(tree.files.length, "file")} changed against {tree.base_branch}
@@ -271,6 +280,10 @@ function Branch({ project, tree }: { project: ProjectDetails; tree: Worktree }) 
         {diff.data ? <DiffView diff={diff.data} mode={mode} working={working} /> : diff.error ? <Note tone="bad">{message(diff.error)}</Note> : <Loading what="the diff" />}
       </div>
       {dialog === "send" && <SendBack tree={tree} onClose={() => setDialog(null)} send={(comment, agent) => act.mutate({ path: "/send-back", body: { comment, ...(agent ? { agent } : {}) } })} />}
+      {(dialog === "squash" || dialog === "merge") && (
+        <Confirm title="Merge without the agent's files" action="Merge anyway" onClose={() => setDialog(null)} run={() => act.mutate({ path: "/merge", body: { strategy: dialog, drop_files: true } })}
+          text={`The project folder keeps its own versions of these files: ${clashing}. The agent's versions are deleted together with ${tree.path}.`} />
+      )}
       {dialog === "discard" && (
         <Confirm title="Discard this branch" action="Discard branch" onClose={() => setDialog(null)} run={() => act.mutate({ path: "/discard" })}
           text={`The branch ${tree.branch} and the work in it are deleted. The task stays open in TASKS.md.`} />

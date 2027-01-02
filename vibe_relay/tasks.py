@@ -17,6 +17,7 @@ _TAG_RE = re.compile(r"[*_`]*\[([A-Za-z][\w-]*)\][*_`]*(?!\()")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 # {#login}, {after: db, api} или вместе: {#login after: db}
 _META_RE = re.compile(r"\s*\{\s*(?:#([A-Za-z0-9][\w-]{0,39}))?\s*(?:after:\s*([^{}]*?))?\s*\}", re.ASCII)
+_SYSTEM_ENCODING: Tuple[str, ...] = ("mbcs",) if os.name == "nt" else ()
 AFTER_PREVIOUS = "prev"
 AFTER_ALL = "all"
 
@@ -50,27 +51,50 @@ class Task:
         return "Task(%d, done=%s, tag=%s, %r)" % (self.line_no, self.done, self.tag, self.title)
 
 
-def read_text(path: Path) -> str:
-    """Читает текст, терпимо к BOM, UTF-16 из Блокнота и битым байтам."""
-    data = path.read_bytes()
+def _encoding(data: bytes) -> str:
+    """The encoding of a file. Without a BOM and not UTF-8 it is a guess, but writing it back restores every byte."""
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return data.decode("utf-16", errors="replace")
-    return data.decode("utf-8-sig", errors="replace")
+        return "utf-16"
+    if data.startswith(b"\xef\xbb\xbf"):
+        return "utf-8-sig"
+    if _survives(data, "utf-8"):
+        return "utf-8"
+    text = data.decode("utf-8", errors="replace")
+    if len(re.findall(r"[^\x00-\x7f\ufffd]", text)) > text.count("\ufffd"):
+        return "utf-8"  # a few broken bytes do not make it something else
+    # Three letters in a row from the upper half of the table: that is how Cyrillic looks in the Windows encoding.
+    guesses = (*_SYSTEM_ENCODING, "cp1251" if re.search(rb"[\xa8\xb8\xc0-\xff]{3}", data) else "cp1252", "latin-1")
+    return next(name for name in guesses if _survives(data, name))
+
+
+def _survives(data: bytes, encoding: str) -> bool:
+    try:
+        return data.decode(encoding).encode(encoding) == data
+    except UnicodeError:
+        return False
+
+
+def decode(data: bytes) -> str:
+    """Терпимо к BOM, UTF-16 из Блокнота, кодировке Windows и битым байтам."""
+    return data.decode(_encoding(data), errors="replace")
+
+
+def read_text(path: Path) -> str:
+    return decode(path.read_bytes())
 
 
 def write_text(path: Path, text: str) -> None:
     """Пишет в кодировке и с переводами строк, которые у файла уже есть."""
     data = path.read_bytes() if path.exists() else b""
-    encoding = "utf-8"
-    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
-        encoding = "utf-16"
-    elif data.startswith(b"\xef\xbb\xbf"):
-        encoding = "utf-8-sig"
+    encoding = _encoding(data)
     text = text.replace("\r\n", "\n")
     if (b"\r\n" if encoding != "utf-16" else "\r\n".encode("utf-16-le")) in data:
         text = text.replace("\n", "\r\n")
     temp = path.with_name(".%s.%d.tmp" % (path.name, os.getpid()))
-    temp.write_bytes(text.encode(encoding))
+    try:
+        temp.write_bytes(text.encode(encoding))
+    except UnicodeEncodeError:  # an old encoding has no such character, UTF-8 has them all
+        temp.write_bytes(text.encode("utf-8"))
     if path.is_symlink():
         # Замена файла превратила бы ссылку в обычный файл.
         path.write_bytes(temp.read_bytes())
@@ -90,7 +114,8 @@ def parse_tasks(text: str) -> List[Task]:
     fence: Optional[str] = None
     in_comment = False
     current: Optional[Task] = None
-    for line_no, source in enumerate(text.splitlines(), 1):
+    # TaskFile edits by these line numbers. splitlines() would also break at U+2028, form feed and the like.
+    for line_no, source in enumerate(re.split(r"\r?\n", text), 1):
         if fence:
             stripped = source.strip()
             if stripped.startswith(fence) and not stripped.strip(fence[0]):
@@ -190,12 +215,22 @@ def count_open_by_tag(tasks: Iterable[Task]) -> Counter[Optional[str]]:
 
 
 def is_completed(task: Task, before: Iterable[Task], after: Iterable[Task]) -> bool:
-    """Закрыта ли задача: стало меньше незакрытых задач с таким же текстом."""
+    """Is the task closed: fewer open tasks have its text, and it was not just reworded.
+
+    An agent may also delete the line of a finished task. But if the line is gone, nothing new is ticked and
+    there are as many open tasks as before, then it is the same open task in other words.
+    """
+    was, now = list(before), list(after)
 
     def open_count(tasks: Iterable[Task]) -> int:
         return sum(1 for item in tasks if not item.done and item.key == task.key)
 
-    return open_count(after) < open_count(before)
+    def done(tasks: Sequence[Task]) -> int:
+        return sum(1 for item in tasks if item.done)
+
+    if open_count(now) >= open_count(was):
+        return False
+    return done(now) > done(was) or len(open_tasks(now)) < len(open_tasks(was))
 
 
 # ---------------------------------------------------------------- зависимости

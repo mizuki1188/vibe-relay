@@ -250,7 +250,7 @@ class Plan:
         tasks = load_tasks(relay.tasks_path)
         auto, manual = relay.split(tasks)
         if auto and gitops.is_repo(relay.project):
-            skip = gitops.untracked_secrets(relay.project)
+            skip = gitops.new_secrets(relay.project)
             if gitops.changed_files(relay.project, skip):
                 ui.say(t("plan.snapshot"), "dim")
         gate = load_qa_plan(relay.project, relay.config["qa"])
@@ -379,12 +379,14 @@ def cmd_worktrees(_args: argparse.Namespace) -> int:
     if not items:
         ui.say(t("tree.none"))
     for item in items:
-        files = manager.diff(item.id)["files"] if item.active else []
+        files = manager.files(item.id) if item.active else []
         ui.say(t("tree.row", id=item.id, status=item.status, files=len(files), task=item.task["label"],
                  added=sum(file["additions"] or 0 for file in files),
                  deleted=sum(file["deletions"] or 0 for file in files)), "dim" if not item.active else None)
         if item.error:
             ui.say("      " + item.error, "yellow")
+        if item.left_out:
+            ui.say("      " + t("tree.left_out", names=item.left_out_names()), "yellow")
     return EXIT_OK
 
 
@@ -392,22 +394,26 @@ _DIFF_COLORS = {"+": "green", "-": "red", "@": "cyan"}
 
 
 def cmd_diff(args: argparse.Namespace) -> int:
-    for line in _manager().diff(args.id)["diff"].splitlines():
+    manager = _manager()
+    for line in manager.diff(args.id)["diff"].splitlines():
         heading = line.startswith(("+++", "---", "diff "))
         ui.say(line, "bold" if heading else _DIFF_COLORS.get(line[:1]))
+    item = manager.get(args.id)
+    if item.left_out:
+        ui.say(t("tree.left_out", names=item.left_out_names()), "yellow")
     return EXIT_OK
 
 
 def cmd_merge(args: argparse.Namespace) -> int:
     manager = _manager()
     strategy = "merge" if args.keep_history else "squash"
-    result = manager.merge(args.id, strategy, args.yes)
-    if result.status == "needs_confirmation" and sys.stdin.isatty():
+    result = manager.merge(args.id, strategy, args.yes, drop_files=args.drop_files)
+    while result.status == "needs_confirmation" and sys.stdin.isatty():
         ui.say(t("tree.confirm"), "bold")
         if sys.stdin.readline().strip().lower() not in ("y", "yes", "д", "да"):
             ui.say(t("tree.kept"))
             return EXIT_OK
-        result = manager.merge(args.id, strategy, True)
+        result = manager.merge(args.id, strategy, drop_files=args.drop_files)  # main may have moved meanwhile: then it asks again
     return EXIT_OK if result.status in ("merged", "needs_confirmation") else EXIT_ERROR
 
 
@@ -597,6 +603,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("id", metavar="ID")
     sub.add_argument("--yes", action="store_true", help=t("cli.merge_yes"))
     sub.add_argument("--keep-history", action="store_true", help=t("cli.merge_history"))
+    sub.add_argument("--drop-files", action="store_true", help=t("cli.merge_drop"))
     sub.set_defaults(func=cmd_merge)
 
     sub = commands.add_parser("send-back", help=t("cli.send_back"))
