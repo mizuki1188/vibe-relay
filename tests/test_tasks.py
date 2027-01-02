@@ -105,6 +105,8 @@ class ParseTasksTest(unittest.TestCase):
             path = Path(folder) / "TASKS.md"
             path.write_bytes("- [ ] Привет".encode() + b"\xd0\n")
             self.assertEqual(read_text(path), "- [ ] Привет\ufffd\n")
+            path.write_bytes("- [ ] \ufffd\ufffd\n".encode())  # version 2.0.0 left such files behind
+            self.assertEqual(read_text(path), "- [ ] \ufffd\ufffd\n")
 
 
 class LatestEntryTest(unittest.TestCase):

@@ -57,9 +57,10 @@ def _encoding(data: bytes) -> str:
         return "utf-16"
     if data.startswith(b"\xef\xbb\xbf"):
         return "utf-8-sig"
+    if _survives(data, "utf-8"):
+        return "utf-8"
     text = data.decode("utf-8", errors="replace")
-    broken = text.count("\ufffd")
-    if not broken or len(re.findall(r"[^\x00-\x7f\ufffd]", text)) > broken:
+    if len(re.findall(r"[^\x00-\x7f\ufffd]", text)) > text.count("\ufffd"):
         return "utf-8"  # a few broken bytes do not make it something else
     # Three letters in a row from the upper half of the table: that is how Cyrillic looks in the Windows encoding.
     guesses = (*_SYSTEM_ENCODING, "cp1251" if re.search(rb"[\xa8\xb8\xc0-\xff]{3}", data) else "cp1252", "latin-1")
