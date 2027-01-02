@@ -89,9 +89,17 @@ def _looks_secret(name: str) -> bool:
     return any(fnmatch.fnmatchcase(name, pattern) for pattern in SECRET_PATTERNS)
 
 
-def untracked_secrets(cwd: PathLike) -> List[str]:
-    _, out, _ = run_git(["ls-files", "--others", "--exclude-standard", "-z", "--", "."], cwd)
-    return [name for name in out.split("\0") if name and _looks_secret(name)]
+def new_secrets(cwd: PathLike, ignored: bool = False) -> List[str]:
+    """New files that look like secrets, whether or not somebody has already run git add on them.
+
+    ignored=True adds the ones that .gitignore hides, except inside folders ignored as a whole (node_modules).
+    """
+    others = ["ls-files", "--others", "--exclude-standard", "-z"]
+    commands = [others, ["diff", "--cached", "--name-only", "--diff-filter=A", "--find-renames", "--relative", "-z"]]
+    if ignored:
+        commands.append([*others, "--ignored", "--directory"])
+    names = [name for command in commands for name in run_git([*command, "--", "."], cwd)[1].split("\0")]
+    return [name for name in dict.fromkeys(names) if name and _looks_secret(name)]
 
 
 def _pathspec(skip: Sequence[str]) -> List[str]:
@@ -140,7 +148,7 @@ def snapshot(cwd: PathLike, message: str = SNAPSHOT_MESSAGE) -> Tuple[Optional[s
     problem = operation_in_progress(cwd)
     if problem:
         raise VibeError(t("git.busy", problem=problem))
-    secrets = untracked_secrets(cwd)
+    secrets = new_secrets(cwd)
     spec = _pathspec(secrets)
     _, out, _ = run_git(["status", "--porcelain"] + spec, cwd, check=True)
     if not out.strip():
@@ -168,6 +176,10 @@ def merge_base(cwd: PathLike, first: str, second: str) -> str:
 
 def branch_exists(cwd: PathLike, name: str) -> bool:
     return run_git(["show-ref", "--verify", "-q", "refs/heads/" + name], cwd)[0] == 0
+
+
+def has_file(cwd: PathLike, ref: str, name: str) -> bool:
+    return run_git(["cat-file", "-e", "%s:./%s" % (ref, name)], cwd)[0] == 0
 
 
 def file_at(cwd: PathLike, ref: str, name: str) -> Optional[str]:

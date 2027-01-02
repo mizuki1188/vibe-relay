@@ -232,6 +232,8 @@ export interface Worktree {
   error: string;
   qa: QaReport | null;
   new_tasks: string[];
+  /** Files that look like secrets, so they are in no commit. clash: the project folder has another version. */
+  left_out: { path: string; clash: boolean }[];
   merge: { commit?: string; at?: number; strategy?: string } | null;
   created_at: number;
   updated_at: number;

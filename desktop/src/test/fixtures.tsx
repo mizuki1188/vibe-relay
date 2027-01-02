@@ -5,7 +5,7 @@ import { vi } from "vitest";
 
 import { setConnection } from "../lib/api";
 import { useStore } from "../lib/store";
-import type { Agent, AgentEventData, FeedMessage, NoticeData, Project, ProjectDetails, RunState, State, Task } from "../lib/types";
+import type { Agent, AgentEventData, FeedMessage, NoticeData, Project, ProjectDetails, RunState, State, Task, Worktree } from "../lib/types";
 
 export const idle: RunState = { state: "idle", parallel: false, active: [], outcome: null, jobs: {} };
 
@@ -20,6 +20,12 @@ export const project = (rest: Partial<Project> = {}): Project => ({
 
 export const details = (tasks: Task[], rest: Partial<ProjectDetails> = {}): ProjectDetails => ({
   ...project(), branch: "main", tasks, qa: { enabled: true, source: "AGENTS.md", checks: [{ name: "Tests", command: "npm test" }] }, ...rest,
+});
+
+export const worktree = (rest: Partial<Worktree> = {}): Worktree => ({
+  id: "a", branch: "vibe/task-a", path: "/work/shop.worktrees/task-a", base_branch: "main", task: { title: "First", label: "[code] First", tag: "code" },
+  status: "ready", agent: "codex", error: "", qa: null, new_tasks: [], left_out: [], merge: null, created_at: 0, updated_at: 0,
+  files: [], additions: 0, deletions: 0, job: null, running: false, ...rest,
 });
 
 export const agent = (name: string, rest: Partial<Agent> = {}): Agent => ({

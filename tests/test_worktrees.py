@@ -484,6 +484,77 @@ class MergeTest(WorktreeCase):
         self.vibe("discard", name)
         self.assertFalse(file.exists())
 
+    def test_files_that_look_like_secrets_are_not_lost(self):
+        self.write(".gitignore", ".env\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "ignore")
+        name = self.ready("[code] Раз <<write a.txt: a>> <<write .npmrc: registry>> <<write certs/dev.pem: PEM>> <<write .env: KEY=1>>")["Раз"]
+        item = self.items()[0]
+        self.assertEqual({row["path"]: row["clash"] for row in item.left_out}, {".npmrc": False, "certs/dev.pem": False, ".env": False})
+        self.assertIn("tree.left_out", self.codes())
+        self.assertIn("certs/dev.pem", self.vibe("diff", name))
+        self.assertIn("certs/dev.pem", self.vibe("worktrees"))
+        with self.in_env():
+            self.assertEqual(self.manager().merge(name).status, "merged")
+        self.assertEqual((self.read(".npmrc"), self.read("certs/dev.pem"), self.read(".env")), ("registry\n", "PEM\n", "KEY=1\n"))
+        self.assertNotIn("dev.pem", self.git("log", "--stat", "--format="), "в историю git они не попали")
+
+    def test_another_version_of_a_secret_waits_for_a_person(self):
+        self.write(".npmrc", "моё")
+        name = self.ready("[code] Раз <<write a.txt: a>> <<write .npmrc: от агента>>")["Раз"]
+        self.assertEqual(self.items()[0].left_out, [{"path": ".npmrc", "clash": True}])
+        output = self.vibe("merge", name, code=1)
+        self.assertIn("--drop-files", output)
+        self.assertEqual(self.items()[0].status, "ready")
+        self.assertEqual((self.trees / ("task-" + name) / ".npmrc").read_text("utf-8"), "от агента\n")
+        self.assertFalse((self.project / "a.txt").exists())
+        self.vibe("merge", name, "--drop-files")
+        self.assertEqual((self.read(".npmrc"), self.read("a.txt")), ("моё", "a\n"))
+
+    def test_untouched_copy_of_a_secret_is_not_the_work_of_the_agent(self):
+        self.write(".gitignore", ".env*\n")
+        self.write(".env", "A=1")
+        self.write(".env.local", "B=1")
+        self.write("vibe.toml", "[worktree]\ncopy = ['.env', '.env.local']\n")
+        name = self.ready("[code] Раз <<write a.txt: a>> <<append .env.local: C=1>>")["Раз"]
+        self.write(".env", "A=2")  # человек поменял свой файл, пока ветка ждала
+        with self.in_env():
+            result = self.manager().merge(name)
+        self.assertEqual((result.status, result.detail), ("files_differ", ".env.local"))
+
+    def test_question_about_files_does_not_hide_the_one_about_a_conflict(self):
+        ids = self.ready("[code] Раз <<append app.txt: четыре>>", "[code] Два <<append app.txt: пять>>")
+        clash = [{"path": ".npmrc", "clash": True}]  # как будто файл создал агент, который решал конфликт
+        with self.in_env():
+            manager = self.manager()
+            manager.merge(ids["Раз"])
+            with unittest.mock.patch.object(manager, "_left_out", side_effect=[[], clash, clash]):
+                self.assertEqual([manager.merge(ids["Два"]).status for _ in range(2)], ["needs_confirmation", "files_differ"])
+
+    def test_secret_added_by_the_agent_stays_out_when_main_is_merged_in(self):
+        ids = self.ready("[code] Раз <<append app.txt: четыре>>", "[code] Два <<append app.txt: пять>> <<write .npmrc: registry>>")
+        self.git("add", "-f", ".npmrc", cwd=self.trees / ("task-" + ids["Два"]))
+        with self.in_env():
+            manager = self.manager()
+            manager.merge(ids["Раз"])
+            self.write("certs.pem", "этот файл человек сам положил в git")
+            self.git("add", "-f", "certs.pem")
+            self.git("commit", "-qm", "cert")
+            self.assertEqual(manager.merge(ids["Два"], confirm_resolved=True).status, "merged")
+        self.assertEqual(self.read(".npmrc"), "registry\n")
+        self.assertEqual(self.git("ls-files", ".npmrc", "certs.pem").split(), ["certs.pem"])
+
+    def test_main_got_its_own_version_of_a_secret(self):
+        name = self.ready("[code] Раз <<write a.txt: a>> <<write dev.pem: от агента>>")["Раз"]
+        self.write("dev.pem", "моё")
+        self.git("add", "-f", "dev.pem")
+        self.git("commit", "-qm", "cert")
+        with self.in_env():
+            manager = self.manager()
+            self.assertEqual(manager.merge(name).status, "files_differ")
+            self.assertEqual(manager.merge(name, drop_files=True).status, "merged")
+        self.assertEqual((self.read("dev.pem"), self.read("a.txt")), ("моё", "a\n"))
+
     def test_empty_change(self):
         name = self.ready("[code] Ничего не менять")["Ничего не менять"]
         with self.in_env():

@@ -53,6 +53,7 @@ const JOB_TEXT: Record<string, [Parameters<typeof toast>[0], string]> = {
   needs_confirmation: ["warn", "The agent resolved the merge conflict. Check the diff, then merge."],
   conflict: ["bad", "The merge conflict could not be resolved. The branch is unchanged."],
   qa_failed: ["bad", "Checks failed after the merge, so nothing was merged."],
+  files_differ: ["warn", "Nothing was merged. The project folder has other versions of some files, the branch shows which."],
   rolled_back: ["good", "Rolled back. The task is open again."],
   discarded: ["good", "Branch discarded."],
   done: ["good", "The agent finished the changes you asked for."],

@@ -128,6 +128,17 @@ MESSAGES: Dict[str, Tuple[str, str]] = {
         "Конфликт решён агентом, проверки прошли. Посмотри дифф и подтверди: vibe merge {id}.",
         "An agent resolved the conflict and the checks passed. Review the diff and confirm: vibe merge {id}."),
     "tree.merged": ("✓ Слито в {base}: {task}", "✓ Merged into {base}: {task}"),
+    "tree.left_out": (
+        "В коммит не вошли файлы, похожие на секреты: {names}. При слиянии они перейдут в папку проекта без коммита.",
+        "Files that look like secrets are not in the commit: {names}. A merge puts them into the project folder, uncommitted."),
+    "tree.files_moved": (
+        "В папке проекта появились файлы, похожие на секреты: {names}. В коммит они не вошли.",
+        "There are new files in the project folder that look like secrets: {names}. They are not in the commit."),
+    "tree.files_differ": (
+        "Не слито: в папке проекта уже есть другие версии этих файлов: {names}. Версии агента лежат в {folder}. "
+        "Перенеси оттуда нужное, потом выполни vibe merge {id} --drop-files: останутся файлы из папки проекта.",
+        "Not merged: the project folder has other versions of these files: {names}. The agent's versions are in {folder}. "
+        "Take what you need from there, then run vibe merge {id} --drop-files: the files of the project folder stay."),
     "tree.not_merged": ("Задача {id} не слита, откатывать нечего.", "The task {id} is not merged, there is nothing to roll back."),
     "tree.rollback_conflict": (
         "Откат конфликтует с более поздними изменениями и отменён, ничего не изменилось. Git сообщил: {error}",
@@ -410,6 +421,8 @@ MESSAGES: Dict[str, Tuple[str, str]] = {
     "cli.diff": ("показать изменения задачи", "show what a task changed"),
     "cli.merge": ("слить готовую задачу в основную ветку", "merge a finished task into the main branch"),
     "cli.merge_yes": ("не спрашивать подтверждения после решённого конфликта", "do not ask again after a resolved conflict"),
+    "cli.merge_drop": ("слить, даже если в папке проекта другие версии файлов, похожих на секреты; они останутся",
+                       "merge even if the project folder has other versions of files that look like secrets; those stay"),
     "cli.merge_history": ("обычный merge-коммит вместо squash", "a merge commit instead of a squash"),
     "cli.send_back": ("вернуть задачу агенту с замечанием", "send a task back to the agent with a comment"),
     "cli.comment": ("замечание", "comment"),

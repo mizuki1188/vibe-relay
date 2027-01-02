@@ -5,8 +5,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../lib/live";
 import { useStore } from "../lib/store";
 import type { ConfigView, RelayConfig } from "../lib/types";
+import { Review } from "../screens/Review";
 import { Settings } from "../screens/Settings";
-import { agent, agentEvent, details, idle, notice, project, serve, show, state, task } from "../test/fixtures";
+import { agent, agentEvent, details, idle, notice, project, serve, show, state, task, worktree } from "../test/fixtures";
 import { fromLines, toLines } from "./AgentSettings";
 import { scale, seriesByAgent, StackedColumns } from "./charts";
 import { CommandPalette, matches } from "./CommandPalette";
@@ -28,6 +29,39 @@ const defaults: RelayConfig = {
 const config = (own: Partial<RelayConfig> = {}): ConfigView => ({ path: "/home/me/.vibe_relay_config.json", user: own, effective: defaults, defaults, error: null, version: "7" });
 const agentList = { agents: [agent("claude"), agent("codex"), agent("aider", { state: "available", executable: null, install: "pip install aider" })], outputs: ["text", "codex-json"], codex_json: { command: ["codex", "exec", "--json", "-"], output: "codex-json" } };
 const settings = (own: Partial<RelayConfig> = {}): [readonly unknown[], unknown][] => [[keys.state, state()], [keys.config, config(own)], [keys.agents, agentList]];
+
+describe("review", () => {
+  const MERGE = "POST /api/projects/p1/worktrees/a/merge";
+  const open = (rest: Parameters<typeof worktree>[0] = {}) => {
+    const calls = serve({ [MERGE]: {}, "GET /api/projects/p1/worktrees": { worktrees: [worktree(rest)] } });
+    show(<Review id="p1" tree="a" />, [
+      [keys.state, state()], [keys.project("p1"), details([])], [keys.worktrees("p1"), [worktree(rest)]], [keys.diff("p1", "a"), { diff: "", files: [], truncated: false }]]);
+    return () => calls.filter((call) => call.path.endsWith("/merge")).map((call) => call.body);
+  };
+  const merge = () => user.click(screen.getByRole("button", { name: "Merge to main" }));
+
+  it("leaves the confirmation of a resolved conflict to the daemon", async () => {
+    const merges = open({ status: "resolved" });
+    await merge();
+    expect(merges()).toEqual([{ strategy: "squash" }]);
+  });
+
+  it("names the files that are in no commit", async () => {
+    const merges = open({ left_out: [{ path: ".npmrc", clash: false }, { path: "certs/dev.pem", clash: false }] });
+    expect(screen.getByText(/stay out of the commit: \.npmrc, certs\/dev\.pem\. Merging puts them/)).toBeTruthy();
+    await merge();
+    expect(merges()).toEqual([{ strategy: "squash" }]);
+  });
+
+  it("asks before it drops the agent's version of a file", async () => {
+    const merges = open({ left_out: [{ path: ".env", clash: true }] });
+    await merge();
+    expect(merges()).toEqual([]);
+    expect(within(screen.getByRole("dialog")).getByText(/keeps its own versions of these files: \.env\./)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Merge anyway" }));
+    expect(merges()).toEqual([{ strategy: "squash", drop_files: true }]);
+  });
+});
 
 describe("task list", () => {
   const tasks = [task("a", "First"), task("b", "Second", { qa: { status: "failed", checks: "Tests", text: "boom", agent: "codex" } }), task("c", "Third", { done: true })];

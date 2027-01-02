@@ -501,6 +501,15 @@ class WorktreeApiTest(DaemonCase):
         self.assertEqual([row["id"] for row in self.ok("GET", self.base)["worktrees"]], [one["id"]])
         self.refused(409, "refused", "GET", "%s/%s/diff" % (self.base, two["id"]))
 
+    def test_merge_asks_which_version_of_a_secret_to_keep(self):
+        self.write(".npmrc", "mine")
+        _, rows = self.run_parallel("[code] One <<write a.txt: x>> <<write .npmrc: registry>>", "[code] Two <<write b.txt: y>>")
+        tree = rows["One"]["id"]
+        self.assertEqual(rows["One"]["left_out"], [{"path": ".npmrc", "clash": True}])
+        self.assertEqual(self.ok("POST", "%s/%s/merge" % (self.base, tree), {}), {"ok": True, "result": "files_differ", "detail": ".npmrc"})
+        self.assertEqual(self.ok("POST", "%s/%s/merge" % (self.base, tree), {"drop_files": True})["result"], "merged")
+        self.assertEqual((self.read(".npmrc"), self.read("a.txt")), ("mine", "x\n"))
+
     def test_a_run_leaves_a_branch_that_was_sent_back_alone(self):
         client, rows = self.run_parallel("[code] One <<append a.txt: x>>", "[code] Two <<fail>>")
         tree, calls = rows["One"]["id"], self.temp / "calls"
