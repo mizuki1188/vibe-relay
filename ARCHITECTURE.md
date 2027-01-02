@@ -73,7 +73,7 @@ The numbers come from the CLIs themselves. If a CLI does not name a price, the s
 
 ## Adapters: what was checked
 
-Commands and formats were checked in December 2026 against the help of the CLIs installed from their official packages, their sources and their documentation. The handoff from Codex to Claude Code has happened twice on a real usage limit, in the author's own work. Antigravity CLI, Aider and OpenCode have not been tested with real accounts. Automated tests use recorded samples and fake CLIs.
+Commands and formats were checked in December 2026 against the help of the CLIs installed from their official packages, their sources and their documentation. The handoff from Codex to Claude Code has happened twice on a real usage limit, in the author's own work with versions 1.0 and 2.0. Antigravity CLI, Aider and OpenCode have not been tested with real accounts. Automated tests use recorded samples and fake CLIs.
 
 | CLI | Version | Started as | Format | Notes |
 | --- | --- | --- | --- | --- |
