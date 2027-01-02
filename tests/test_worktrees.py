@@ -606,6 +606,13 @@ class MergeTest(WorktreeCase):
             with unittest.mock.patch.object(gitops, "run_git", side_effect=AssertionError):
                 self.assertEqual(manager.files(ids["Раз"])[0]["additions"], 1)
 
+    def test_diff_does_not_depend_on_git_settings(self):
+        name = self.ready("[code] Раз <<append app.txt: четыре>>")["Раз"]
+        for setting in ("diff.noprefix", "diff.mnemonicPrefix"):
+            self.git("config", setting, "true")
+            with self.in_env():
+                self.assertIn("--- a/app.txt\n+++ b/app.txt\n", self.manager().diff(name)["diff"], setting)
+
     def test_empty_change_with_history(self):
         name = self.ready("[code] Ничего не менять")["Ничего не менять"]
         with self.in_env():

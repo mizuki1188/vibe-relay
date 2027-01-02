@@ -46,7 +46,8 @@ MERGING = "merging"
 MERGED = "merged"
 ROLLED_BACK = "rolled_back"
 
-_DIFF_OPTIONS = ("--find-renames", "--no-color", "--no-ext-diff")
+# The app takes paths from "a/" and "b/", whatever the person has set in diff.noprefix or diff.mnemonicPrefix.
+_DIFF_OPTIONS = ("--find-renames", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/")
 MERGEABLE = (READY, RESOLVED, CONFLICT)
 RESUMABLE = (FAILED, STOPPED, BLOCKED)
 _LINK_COMMENT = "# vibe-relay: links in worktrees"
