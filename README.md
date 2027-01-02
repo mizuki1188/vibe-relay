@@ -6,7 +6,7 @@
 [![CI][ci-badge]][ci]
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-3ecf8e)
 
-vibe-relay runs the coding CLIs you already have (Claude Code, Codex CLI, Antigravity CLI, Aider, OpenCode or any other) as one relay team. Your tasks live in `TASKS.md`. vibe-relay hands them out one by one, runs your project's tests after each one, and passes unfinished work to the next agent when a limit cuts somebody off.
+vibe-relay runs the coding CLIs you already have (Claude Code, Codex CLI, Antigravity CLI, Aider, OpenCode or any other) as one relay team. Your tasks live in `TASKS.md`. vibe-relay hands them out one by one, or several independent ones at the same time, each on its own git branch. It runs your project's tests after each task and passes unfinished work to the next agent when a limit cuts somebody off.
 
 It comes as a desktop app and as a terminal command, `vibe`. Both use the same engine and the same files. Free, MIT licensed, no account, no server.
 
@@ -99,6 +99,8 @@ So the next agent gets the task from `TASKS.md`, the journal in `HANDOFF.md`, `g
 ![Codex hits its limit, Claude Code continues the same task, the QA gate fails, the agent fixes it](docs/screenshots/relay.gif)
 
 ## Parallel mode & safety
+
+Several agents can work on one project at the same time, each on its own task. This is off by default. In the app, open **Options** next to **Start** and choose from 2 to 8 in **Tasks at the same time**. In a terminal:
 
 ```
 vibe run --parallel 3
