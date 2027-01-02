@@ -90,7 +90,8 @@ def parse_tasks(text: str) -> List[Task]:
     fence: Optional[str] = None
     in_comment = False
     current: Optional[Task] = None
-    for line_no, source in enumerate(text.splitlines(), 1):
+    # TaskFile edits by these line numbers. splitlines() would also break at U+2028, form feed and the like.
+    for line_no, source in enumerate(re.split(r"\r?\n", text), 1):
         if fence:
             stripped = source.strip()
             if stripped.startswith(fence) and not stripped.strip(fence[0]):
