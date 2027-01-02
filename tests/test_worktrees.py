@@ -189,6 +189,17 @@ class ParallelTest(WorktreeCase):
         self.assertIn("exit 7", outcome.failed[0].error)
         self.assertEqual(self.workers(), [])
 
+    def test_failed_setup_is_done_again(self):
+        python, network = '"%s"' % sys.executable, self.temp / "network"
+        self.write("vibe.toml", "[worktree]\nsetup = '''%s -c \"import os, sys; os.path.exists(r'%s') or sys.exit('no network'); "
+                                "open('ready.txt', 'w').close()\"'''\n[qa]\ncommands = ['''%s -c \"open('ready.txt')\"''']\n"
+                   % (python, network, python))
+        self.tasks("[code] Раз <<write a.txt: a>>")
+        self.assertIn("no network", self.parallel(1).failed[0].error)
+        network.write_text("")
+        self.assertEqual(len(self.parallel(1).finished), 1)
+        self.assertEqual(len(self.workers()), 1, "агента без зависимостей не запускали")
+
     def test_project_in_a_subfolder(self):
         sub = self.project / "bot"
         sub.mkdir()
@@ -324,6 +335,38 @@ class MergeTest(WorktreeCase):
             self.assertEqual(self.git("rev-parse", "vibe/task-" + ids["Два"]), before)
             self.assertEqual(self.git("status", "--porcelain", cwd=result.worktree.folder).strip(), "")
             self.assertEqual(manager.merge(ids["Два"], confirm_resolved=True).status, "merged", "вторая попытка возможна")
+
+    def stopped_merge(self):
+        """Человек нажал «Стоп», пока агент решал конфликт. Возвращает id этой задачи."""
+        ids = self.ready("[code] Раз <<append app.txt: четыре>>", "[code] Два <<append app.txt: пять>>")
+        name, real = ids["Два"], worktree_manager.runner.run_agent
+        manager = self.manager()
+        manager.merge(ids["Раз"])
+
+        def stop_first(*args, **kwargs):
+            manager.controls[name].stop()
+            return real(*args, **kwargs)
+
+        with unittest.mock.patch.object(worktree_manager.runner, "run_agent", stop_first):
+            self.assertEqual(manager.merge(name).status, "stopped")
+        self.assertEqual(manager.get(name).status, "ready")
+        return name
+
+    def test_stop_during_a_merge_leaves_the_branch_usable(self):
+        with self.in_env():
+            name = self.stopped_merge()
+            folder = self.trees / ("task-" + name)
+            self.assertEqual(self.git("status", "--porcelain", cwd=folder).strip(), "")
+            self.assertEqual(self.manager().merge(name).status, "needs_confirmation")
+            self.assertEqual(self.manager().merge(name).status, "merged")
+
+    def test_a_merge_cut_off_by_a_crash_is_undone_later(self):
+        with self.in_env():
+            with unittest.mock.patch.object(worktree_manager.WorktreeManager, "_undo_cut_off_merge"):
+                name = self.stopped_merge()
+            self.assertIn("UU app.txt", self.git("status", "--porcelain", cwd=self.trees / ("task-" + name)))
+            self.assertEqual(self.manager().send_back(name, "Доделай").status, engine.DONE)
+            self.assertEqual(self.manager().get(name).status, "ready")
 
     def test_resolution_that_breaks_the_checks_is_rejected(self):
         ids = self.ready("[code] Раз <<append app.txt: четыре>>", "[code] Два <<append app.txt: пять>>")

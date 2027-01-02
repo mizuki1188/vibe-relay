@@ -64,6 +64,8 @@ class Worktree:
     entries: List[str] = field(default_factory=list)  # записи журнала из ветки
     new_tasks: List[str] = field(default_factory=list)  # задачи, которые нашёл агент
     links: List[str] = field(default_factory=list)
+    prepared: bool = False  # everything in prepare() succeeded
+    restore: str = ""  # main is being merged into the branch: the commit to return to if that is cut off
     merge: Optional[Dict[str, Any]] = None
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
@@ -78,7 +80,7 @@ class Worktree:
 
 @dataclass
 class MergeResult:
-    status: str  # merged | needs_confirmation | conflict | qa_failed
+    status: str  # merged | needs_confirmation | conflict | qa_failed | stopped
     worktree: Worktree
     detail: str = ""
 
@@ -190,7 +192,10 @@ class WorktreeManager:
         return item
 
     def prepare(self, item: Worktree) -> None:
-        """Файлы эстафеты, ссылки и зависимости: в новой копии нет ничего, чего нет в git."""
+        """Файлы эстафеты, ссылки и зависимости: в новой копии нет ничего, чего нет в git.
+
+        If a command fails or is stopped, the next run does it again: what is already in place is skipped.
+        """
         folder = Path(item.folder)
         folder.mkdir(parents=True, exist_ok=True)
         setup = load_worktree_setup(self.project)
@@ -213,6 +218,7 @@ class WorktreeManager:
                                   self._control(item).interrupt_checks)
             if not result.ok:
                 raise VibeError(t("tree.setup_failed", command=command, tail=result.tail[-1500:]))
+        self._save(item, prepared=True)
 
     @staticmethod
     def _inside(path: Path, folder: Path) -> bool:
@@ -241,12 +247,13 @@ class WorktreeManager:
     def _control(self, item: Worktree) -> Control:
         return self.controls.setdefault(item.id, Control(self.control))
 
-    def run_task(self, item: Worktree, options: Optional[RunOptions] = None, fresh: bool = False) -> Outcome:
+    def run_task(self, item: Worktree, options: Optional[RunOptions] = None) -> Outcome:
         """Полный цикл одной задачи в её рабочей копии: агенты, лимиты, проверки."""
         options = options or RunOptions()
         self._save(item, status=RUNNING, error="")
         try:
-            if fresh:
+            self._undo_cut_off_merge(item)
+            if not item.prepared:
                 self.prepare(item)
             self._sync_relay_files(item)
             relay = Engine(self.config, Path(item.folder), RunOptions(
@@ -368,6 +375,8 @@ class WorktreeManager:
             self._save(item, status=MERGING)
             try:
                 return self._merge(item, strategy, confirm_resolved)
+            except proc.Interrupted:
+                return MergeResult("stopped", self._save(self.get(item.id), status=before))
             except BaseException:
                 current = self.get(item.id)
                 if current.status == MERGING:
@@ -385,6 +394,7 @@ class WorktreeManager:
 
     def _merge(self, item: Worktree, strategy: str, confirmed: bool) -> MergeResult:
         self.note(item, "tree.merge_start", "cyan", branch=item.branch, base=item.base_branch)
+        self._undo_cut_off_merge(item)
         gitops.snapshot(self.project, "chore(vibe): snapshot before merge")
         self._collect(item)
         tip = gitops.head(self.project)
@@ -412,12 +422,34 @@ class WorktreeManager:
         self.note(item, "tree.merged", "good", task=item.task["label"], base=item.base_branch)
         return MergeResult("merged", item)
 
+    def _undo_cut_off_merge(self, item: Worktree) -> None:
+        """Returns the branch to where it was before main was merged into it.
+
+        Without this a stopped merge would leave MERGE_HEAD behind, and git would refuse every next step.
+        The commit is kept in the state file, so a merge cut off by a crash or a power failure is undone too.
+        """
+        if not item.restore:
+            return
+        if _merge_in_progress(Path(item.path)):
+            gitops.run_git(["merge", "--abort"], item.path)
+        gitops.run_git(["reset", "-q", "--hard", item.restore], item.path, check=True)
+        self._save(item, restore="")
+
     def _integrate(self, item: Worktree, tip: str) -> Optional[MergeResult]:
+        self._save(item, restore=gitops.head(item.path))
+        try:
+            result = self._integrate_into(item, tip)
+            self._save(item, restore="")
+            return result
+        finally:
+            self._undo_cut_off_merge(item)
+
+    def _integrate_into(self, item: Worktree, tip: str) -> Optional[MergeResult]:
         """Вливает базу в ветку задачи. Конфликты и сломанные проверки чинит агент.
 
         None: ветка содержит базу и проверена. Иначе причина, почему слить нельзя.
         """
-        folder, before = Path(item.folder), gitops.head(item.path)
+        folder = Path(item.folder)
         message = "chore(vibe): merge %s" % item.base_branch
         code, out, error = gitops.run_git(
             gitops.commit_command(folder) + ["merge", "--no-verify", "--no-edit", "-q", "-m", message, tip], folder)
@@ -465,9 +497,7 @@ class WorktreeManager:
         if report:
             item.qa = report.to_dict()
         if conflicts or failure:
-            if _merge_in_progress(folder):
-                gitops.run_git(["merge", "--abort"], folder)
-            gitops.run_git(["reset", "-q", "--hard", before], folder, check=True)
+            self._undo_cut_off_merge(item)
             status, reason = ("conflict", "tree.unresolved") if conflicts else ("qa_failed", "tree.merge_qa_failed")
             self._save(item, status=CONFLICT, error=t(reason))
             self.note(item, reason, "bad")
@@ -701,14 +731,14 @@ class _Parallel:
             self.seen.add(task.id)
             item = old or self.manager.create(task)
             self.manager.note(item, "tree.start", "title", task=task.label, branch=item.branch)
-            thread = threading.Thread(target=self._work, args=(item, old is None), daemon=True)
+            thread = threading.Thread(target=self._work, args=(item,), daemon=True)
             self.running[item.id] = thread
             thread.start()
 
-    def _work(self, item: Worktree, fresh: bool) -> None:
+    def _work(self, item: Worktree) -> None:
         result: Any
         try:
-            result = self.manager.run_task(item, self.options, fresh)
+            result = self.manager.run_task(item, self.options)
         except BaseException as exc:
             result = exc
         with self.changed:
@@ -735,7 +765,7 @@ class _Parallel:
                 self.outcome.finished.append(item)
                 return
             # Waiting for a person is not a failure: the branch is finished and can be merged.
-            waits = merged.status == "needs_confirmation"
+            waits = merged.status in ("needs_confirmation", "stopped")
             group = self.outcome.merged if merged.status == "merged" else self.outcome.finished if waits else self.outcome.failed
             group.append(merged.worktree)
         elif item.status == READY:
