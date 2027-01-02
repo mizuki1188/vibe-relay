@@ -68,6 +68,15 @@ class ParseTasksTest(unittest.TestCase):
         self.assertTrue(is_completed(before[0], before, after))
         self.assertFalse(is_completed(before[0], before, before))
 
+    def test_reworded_task_is_still_open(self):
+        before = parse_tasks("- [ ] [code] Сделать А\n- [ ] [code] Сделать Б\n")
+        reworded = parse_tasks("- [ ] [code] Сделать А (осталось проверить)\n- [ ] [code] Сделать Б\n")
+        self.assertFalse(is_completed(before[0], before, reworded))
+        ticked = parse_tasks("- [x] [code] Сделать А, готово\n- [ ] [code] Сделать Б\n- [ ] [code] Сделать В\n")
+        self.assertTrue(is_completed(before[0], before, ticked), "закрыта, хотя добавлена новая")
+        removed = parse_tasks("- [ ] [code] Сделать Б\n")
+        self.assertTrue(is_completed(before[0], before, removed), "готовую строку агент удалил")
+
     def test_encodings(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "TASKS.md"

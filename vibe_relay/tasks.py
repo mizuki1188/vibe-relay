@@ -190,12 +190,22 @@ def count_open_by_tag(tasks: Iterable[Task]) -> Counter[Optional[str]]:
 
 
 def is_completed(task: Task, before: Iterable[Task], after: Iterable[Task]) -> bool:
-    """Закрыта ли задача: стало меньше незакрытых задач с таким же текстом."""
+    """Is the task closed: fewer open tasks have its text, and it was not just reworded.
+
+    An agent may also delete the line of a finished task. But if the line is gone, nothing new is ticked and
+    there are as many open tasks as before, then it is the same open task in other words.
+    """
+    was, now = list(before), list(after)
 
     def open_count(tasks: Iterable[Task]) -> int:
         return sum(1 for item in tasks if not item.done and item.key == task.key)
 
-    return open_count(after) < open_count(before)
+    def done(tasks: Sequence[Task]) -> int:
+        return sum(1 for item in tasks if item.done)
+
+    if open_count(now) >= open_count(was):
+        return False
+    return done(now) > done(was) or len(open_tasks(now)) < len(open_tasks(was))
 
 
 # ---------------------------------------------------------------- зависимости
