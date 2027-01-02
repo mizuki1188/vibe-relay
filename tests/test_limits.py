@@ -106,6 +106,17 @@ class ResetTimeTest(unittest.TestCase):
         self.assertEqual(parse_reset("limit reached|%d" % (NOW + 60), NOW), NOW + 60)
         self.assertEqual(parse_reset("limit reached|%d" % ((NOW + 60) * 1000), NOW), NOW + 60)
 
+    def test_offset_of_an_iso_time(self):
+        expected = datetime(2027, 1, 1, 15, 30, tzinfo=timezone.utc).timestamp()
+        for text in ("2027-01-01T15:30:00Z", "2027-01-01T15:30:00.000Z", "2027-01-01T18:30:00+03:00", "2027-01-01 10:30 -0500"):
+            self.assertEqual(parse_reset("limit resets at " + text, NOW), expected, text)
+
+    def test_time_that_has_just_passed_is_not_tomorrow(self):
+        now = datetime(2026, 12, 31, 15, 0, 20).timestamp()  # Thursday
+        for text in ("resets 3pm", "resets Thu 3pm", "resets Dec 31, 3pm", "resets 2026-12-31 15:00", "limit reached|%d" % (now - 20)):
+            self.assertEqual(parse_reset(text, now), now + 1, text)
+        self.assertEqual(datetime.fromtimestamp(parse_reset("resets 2:30pm", now)), datetime(2027, 1, 1, 14, 30))
+
     def test_nonsense_is_ignored(self):
         for text in ("try again later", "resets 99:99", "resets 5", "limit reached|1000000000",
                      "resets Feb 31, 3pm", "try again in 900 days", "rate limit"):
