@@ -173,6 +173,8 @@ CI uses fake agents, so no limits are spent. If a real CLI behaves differently o
 
 [MIT](LICENSE). Claude Code, Codex, Antigravity, Aider and OpenCode belong to their owners. vibe-relay is an independent project and is not affiliated with them.
 
+Made by [mizuki1188](https://github.com/mizuki1188).
+
 [releases]: https://github.com/mizuki1188/vibe-relay/releases/latest
 [issues]: https://github.com/mizuki1188/vibe-relay/issues
 [ci]: https://github.com/mizuki1188/vibe-relay/actions/workflows/ci.yml
