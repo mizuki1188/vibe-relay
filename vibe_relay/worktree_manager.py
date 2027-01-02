@@ -639,9 +639,13 @@ class WorktreeManager:
         if tasks_path.exists():
             editor = TaskFile(tasks_path)
             for task in editor.tasks:
-                if task.id == item.id and not task.done:
-                    editor.set_done(task, True)
+                if task.id == item.id:
+                    if not task.done:
+                        editor.set_done(task, True)
                     break
+            else:
+                # Its text has changed since. Is it still the same task? Only a person knows.
+                self.note(item, "tree.task_gone", "warn", task=item.task["label"])
             known = {task.key for task in editor.tasks}
             for block in item.new_tasks:
                 found = parse_tasks(block)

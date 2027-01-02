@@ -579,6 +579,14 @@ class MergeTest(WorktreeCase):
         self.assertEqual(self.git("show", "--name-only", "--format=", "HEAD~1").split(), ["bot/a.txt"])
         self.assertEqual(self.git("status", "--porcelain").strip(), "A  своё.txt")
 
+    def test_changed_task_is_left_to_a_person(self):
+        name = self.ready("[code] Раз <<write a.txt: a>>")["Раз"]
+        self.write("TASKS.md", self.read("TASKS.md").replace("Раз ", "Раз, но иначе "))
+        with self.in_env():
+            self.assertEqual(self.manager().merge(name).status, "merged")
+        self.assertIn("tree.task_gone", self.codes())
+        self.assertIn("- [ ] [code] Раз, но иначе", self.read("TASKS.md"))
+
     def test_empty_change_with_history(self):
         name = self.ready("[code] Ничего не менять")["Ничего не менять"]
         with self.in_env():

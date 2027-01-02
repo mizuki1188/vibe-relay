@@ -139,6 +139,9 @@ MESSAGES: Dict[str, Tuple[str, str]] = {
         "Перенеси оттуда нужное, потом выполни vibe merge {id} --drop-files: останутся файлы из папки проекта.",
         "Not merged: the project folder has other versions of these files: {names}. The agent's versions are in {folder}. "
         "Take what you need from there, then run vibe merge {id} --drop-files: the files of the project folder stay."),
+    "tree.task_gone": (
+        "Задачи «{task}» больше нет в TASKS.md, возможно, изменился её текст. Если она сделана, отметь её сам.",
+        "The task \"{task}\" is no longer in TASKS.md, its text may have changed. If it is done, tick it yourself."),
     "tree.not_merged": ("Задача {id} не слита, откатывать нечего.", "The task {id} is not merged, there is nothing to roll back."),
     "tree.rollback_conflict": (
         "Откат конфликтует с более поздними изменениями и отменён, ничего не изменилось. Git сообщил: {error}",
