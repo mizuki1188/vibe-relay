@@ -179,7 +179,8 @@ function Branch({ project, tree }: { project: ProjectDetails; tree: Worktree }) 
   const stop = useAction(() => api.post("/api/stop", { project_id: project.id, worktree: tree.id }));
   const busy = Boolean(tree.job) || tree.running || tree.status === "merging" || working;
   const agent = tree.agent || project.run.active.find((item) => item.branch === tree.branch)?.agent;
-  const mergeable = tree.status === "ready" || tree.status === "resolved";
+  // After a failed merge the branch is as it was, and a person may try again.
+  const mergeable = tree.status === "ready" || tree.status === "resolved" || tree.status === "conflict";
   const finished = tree.status === "merged" || tree.status === "rolled_back";
   const names = (clash: boolean): string => tree.left_out.filter((file) => file.clash === clash).map((file) => file.path).join(", ");
   const [carried, clashing] = [names(false), names(true)];

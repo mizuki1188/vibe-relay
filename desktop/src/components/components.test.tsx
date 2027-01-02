@@ -46,6 +46,12 @@ describe("review", () => {
     expect(merges()).toEqual([{ strategy: "squash" }]);
   });
 
+  it("lets a failed merge be tried again", async () => {
+    const merges = open({ status: "conflict", error: "The conflict could not be resolved." });
+    await merge();
+    expect(merges()).toEqual([{ strategy: "squash" }]);
+  });
+
   it("names the files that are in no commit", async () => {
     const merges = open({ left_out: [{ path: ".npmrc", clash: false }, { path: "certs/dev.pem", clash: false }] });
     expect(screen.getByText(/stay out of the commit: \.npmrc, certs\/dev\.pem\. Merging puts them/)).toBeTruthy();
