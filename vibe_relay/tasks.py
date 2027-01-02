@@ -17,6 +17,7 @@ _TAG_RE = re.compile(r"[*_`]*\[([A-Za-z][\w-]*)\][*_`]*(?!\()")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 # {#login}, {after: db, api} или вместе: {#login after: db}
 _META_RE = re.compile(r"\s*\{\s*(?:#([A-Za-z0-9][\w-]{0,39}))?\s*(?:after:\s*([^{}]*?))?\s*\}", re.ASCII)
+_SYSTEM_ENCODING: Tuple[str, ...] = ("mbcs",) if os.name == "nt" else ()
 AFTER_PREVIOUS = "prev"
 AFTER_ALL = "all"
 
@@ -50,27 +51,49 @@ class Task:
         return "Task(%d, done=%s, tag=%s, %r)" % (self.line_no, self.done, self.tag, self.title)
 
 
-def read_text(path: Path) -> str:
-    """Читает текст, терпимо к BOM, UTF-16 из Блокнота и битым байтам."""
-    data = path.read_bytes()
+def _encoding(data: bytes) -> str:
+    """The encoding of a file. Without a BOM and not UTF-8 it is a guess, but writing it back restores every byte."""
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return data.decode("utf-16", errors="replace")
-    return data.decode("utf-8-sig", errors="replace")
+        return "utf-16"
+    if data.startswith(b"\xef\xbb\xbf"):
+        return "utf-8-sig"
+    text = data.decode("utf-8", errors="replace")
+    broken = text.count("\ufffd")
+    if not broken or len(re.findall(r"[^\x00-\x7f\ufffd]", text)) > broken:
+        return "utf-8"  # a few broken bytes do not make it something else
+    # Three letters in a row from the upper half of the table: that is how Cyrillic looks in the Windows encoding.
+    guesses = (*_SYSTEM_ENCODING, "cp1251" if re.search(rb"[\xa8\xb8\xc0-\xff]{3}", data) else "cp1252", "latin-1")
+    return next(name for name in guesses if _survives(data, name))
+
+
+def _survives(data: bytes, encoding: str) -> bool:
+    try:
+        return data.decode(encoding).encode(encoding) == data
+    except UnicodeError:
+        return False
+
+
+def decode(data: bytes) -> str:
+    """Терпимо к BOM, UTF-16 из Блокнота, кодировке Windows и битым байтам."""
+    return data.decode(_encoding(data), errors="replace")
+
+
+def read_text(path: Path) -> str:
+    return decode(path.read_bytes())
 
 
 def write_text(path: Path, text: str) -> None:
     """Пишет в кодировке и с переводами строк, которые у файла уже есть."""
     data = path.read_bytes() if path.exists() else b""
-    encoding = "utf-8"
-    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
-        encoding = "utf-16"
-    elif data.startswith(b"\xef\xbb\xbf"):
-        encoding = "utf-8-sig"
+    encoding = _encoding(data)
     text = text.replace("\r\n", "\n")
     if (b"\r\n" if encoding != "utf-16" else "\r\n".encode("utf-16-le")) in data:
         text = text.replace("\n", "\r\n")
     temp = path.with_name(".%s.%d.tmp" % (path.name, os.getpid()))
-    temp.write_bytes(text.encode(encoding))
+    try:
+        temp.write_bytes(text.encode(encoding))
+    except UnicodeEncodeError:  # an old encoding has no such character, UTF-8 has them all
+        temp.write_bytes(text.encode("utf-8"))
     if path.is_symlink():
         # Замена файла превратила бы ссылку в обычный файл.
         path.write_bytes(temp.read_bytes())

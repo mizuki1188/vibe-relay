@@ -8,7 +8,7 @@ import unittest.mock
 
 from tests.helpers import FAKE_WORKER
 from tests.support import EngineCase
-from vibe_relay import engine, proc, templates, worktree_manager
+from vibe_relay import engine, gitops, proc, templates, worktree_manager
 from vibe_relay.store import CooldownStore, VibeError, load_config
 from vibe_relay.tasks import load_tasks
 
@@ -510,6 +510,14 @@ class MergeTest(WorktreeCase):
         self.assertFalse((self.project / "a.txt").exists())
         self.vibe("merge", name, "--drop-files")
         self.assertEqual((self.read(".npmrc"), self.read("a.txt")), ("моё", "a\n"))
+
+    def test_base_version_is_read_in_its_own_encoding(self):
+        """Иначе каждая задача ветки выглядела бы новой, и слияние дописало бы их в TASKS.md ещё раз."""
+        text = "- [ ] [code] Починить вход\n"
+        (self.project / "TASKS.md").write_bytes(text.encode("utf-16"))
+        self.git("add", "-A")
+        self.git("commit", "-qm", "utf-16")
+        self.assertEqual(gitops.file_at(self.project, "HEAD", "TASKS.md"), text)
 
     def test_untouched_copy_of_a_secret_is_not_the_work_of_the_agent(self):
         self.write(".gitignore", ".env*\n")

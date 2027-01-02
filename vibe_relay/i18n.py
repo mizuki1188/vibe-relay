@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .messages import MESSAGES
+from .tasks import read_text
 
 LANGUAGES = ("ru", "en")
 _language = "en"
@@ -58,6 +59,6 @@ def project_language(project: Path) -> str:
 
 def _read(path: Path) -> str:
     try:
-        return path.read_bytes().decode("utf-8", errors="ignore")
+        return read_text(path)
     except OSError:
         return ""

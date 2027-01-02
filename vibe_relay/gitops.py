@@ -11,6 +11,7 @@ from typing import List, Optional, Sequence, Tuple, Union
 
 from .i18n import t
 from .store import VibeError
+from .tasks import decode
 
 SNAPSHOT_MESSAGE = "chore(vibe): snapshot before task"
 
@@ -37,10 +38,9 @@ SECRET_EXCEPTIONS = [".env.example", ".env.sample", ".env.template", ".env.dist"
 PathLike = Union[str, Path]
 
 
-def run_git(args: Sequence[str], cwd: PathLike, check: bool = False) -> Tuple[int, str, str]:
-    """(код, stdout, stderr). check=True превращает ошибку git в VibeError."""
+def _git(args: Sequence[str], cwd: PathLike) -> subprocess.CompletedProcess[bytes]:
     try:
-        result = subprocess.run(
+        return subprocess.run(
             ["git", "-c", "core.quotepath=off"] + list(args),
             cwd=str(cwd),
             stdin=subprocess.DEVNULL,
@@ -48,6 +48,11 @@ def run_git(args: Sequence[str], cwd: PathLike, check: bool = False) -> Tuple[in
         )
     except FileNotFoundError:
         raise VibeError(t("git.not_found")) from None
+
+
+def run_git(args: Sequence[str], cwd: PathLike, check: bool = False) -> Tuple[int, str, str]:
+    """(код, stdout, stderr). check=True превращает ошибку git в VibeError."""
+    result = _git(args, cwd)
     out = result.stdout.decode("utf-8", errors="replace")
     err = result.stderr.decode("utf-8", errors="replace")
     if check and result.returncode != 0:
@@ -184,8 +189,8 @@ def has_file(cwd: PathLike, ref: str, name: str) -> bool:
 
 def file_at(cwd: PathLike, ref: str, name: str) -> Optional[str]:
     """Текст файла в коммите. name считается от текущей папки."""
-    code, out, _ = run_git(["show", "%s:./%s" % (ref, name)], cwd)
-    return out if code == 0 else None
+    result = _git(["show", "%s:./%s" % (ref, name)], cwd)
+    return decode(result.stdout) if result.returncode == 0 else None
 
 
 def add_worktree(cwd: PathLike, branch: str) -> Tuple[Path, bool]:
