@@ -402,12 +402,12 @@ def cmd_merge(args: argparse.Namespace) -> int:
     manager = _manager()
     strategy = "merge" if args.keep_history else "squash"
     result = manager.merge(args.id, strategy, args.yes)
-    if result.status == "needs_confirmation" and sys.stdin.isatty():
+    while result.status == "needs_confirmation" and sys.stdin.isatty():
         ui.say(t("tree.confirm"), "bold")
         if sys.stdin.readline().strip().lower() not in ("y", "yes", "д", "да"):
             ui.say(t("tree.kept"))
             return EXIT_OK
-        result = manager.merge(args.id, strategy, True)
+        result = manager.merge(args.id, strategy)  # main may have moved meanwhile: then it asks again
     return EXIT_OK if result.status in ("merged", "needs_confirmation") else EXIT_ERROR
 
 

@@ -181,7 +181,7 @@ function Branch({ project, tree }: { project: ProjectDetails; tree: Worktree }) 
   const agent = tree.agent || project.run.active.find((item) => item.branch === tree.branch)?.agent;
   const mergeable = tree.status === "ready" || tree.status === "resolved";
   const finished = tree.status === "merged" || tree.status === "rolled_back";
-  const merge = (strategy: "squash" | "merge"): void => act.mutate({ path: "/merge", body: { strategy, confirm_resolved: tree.status === "resolved" } });
+  const merge = (strategy: "squash" | "merge"): void => act.mutate({ path: "/merge", body: { strategy } });
   const failed = tree.qa?.results.filter((check) => check.exit_code !== 0 || check.timed_out) ?? [];
   return (
     <section aria-label={tree.task.title} className="flex min-h-0 flex-col">

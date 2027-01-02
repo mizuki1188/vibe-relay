@@ -349,6 +349,9 @@ class WorktreeManager:
               locked: bool = False) -> MergeResult:
         """Merge to Main. confirm_resolved=False: конфликт, решённый агентом, сначала покажи человеку.
 
+        A branch with the status RESOLVED has been shown already and needs no flag. But if main has moved
+        since and an agent resolves something again, the person has not seen that result yet.
+
         locked=True, если папку уже держит запуск, из которого вызвано слияние.
         """
         if not self._merge_lock.acquire(blocking=False):
@@ -364,7 +367,7 @@ class WorktreeManager:
             self._check_main(item)
             self._save(item, status=MERGING)
             try:
-                return self._merge(item, strategy, confirm_resolved or before == RESOLVED)
+                return self._merge(item, strategy, confirm_resolved)
             except BaseException:
                 current = self.get(item.id)
                 if current.status == MERGING:
@@ -726,12 +729,15 @@ class _Parallel:
     def _finished(self, item: Worktree, result: Outcome) -> None:
         if item.status == READY and self.auto_merge and not self.manager.control.stopped:
             try:
-                merged = self.manager.merge(item.id, confirm_resolved=True, locked=True)
+                merged = self.manager.merge(item.id, locked=True)
             except VibeError as exc:
                 self.manager.note(item, "tree.failed", "bad", error=exc)
                 self.outcome.finished.append(item)
                 return
-            (self.outcome.merged if merged.status == "merged" else self.outcome.failed).append(merged.worktree)
+            # Waiting for a person is not a failure: the branch is finished and can be merged.
+            waits = merged.status == "needs_confirmation"
+            group = self.outcome.merged if merged.status == "merged" else self.outcome.finished if waits else self.outcome.failed
+            group.append(merged.worktree)
         elif item.status == READY:
             self.outcome.finished.append(item)
         elif result.status == engine.BLOCKED:

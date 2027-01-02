@@ -289,6 +289,27 @@ class MergeTest(WorktreeCase):
         self.assertIn("СЛИЯНИЕ ВЕТОК", prompt)
         self.assertIn("- app.txt", prompt)
 
+    def test_auto_merge_leaves_a_resolved_conflict_to_a_person(self):
+        self.tasks("[code] Раз <<meet 2>> <<append app.txt: четыре>>", "[code] Два <<meet 2>> <<append app.txt: пять>>")
+        outcome = self.parallel(2, auto_merge=True)
+        self.assertIn("tree.resolving", self.codes())
+        self.assertEqual((len(outcome.merged), len(outcome.finished), len(outcome.failed)), (1, 1, 0))
+        self.assertEqual(sorted(item.status for item in self.items()), ["merged", "resolved"])
+        self.assertEqual(len(self.read("app.txt").split()), 4, "в main попала только ветка без конфликта")
+
+    def test_a_new_conflict_needs_a_new_confirmation(self):
+        ids = self.ready("[code] Раз <<append app.txt: четыре>>", "[code] Два <<append app.txt: пять>>",
+                         "[code] Три <<append app.txt: шесть>>")
+        with self.in_env():
+            manager = self.manager()
+            manager.merge(ids["Раз"])
+            self.assertEqual(manager.merge(ids["Два"]).status, "needs_confirmation")
+            manager.merge(ids["Три"], confirm_resolved=True)  # main ушёл вперёд, пока человек смотрел дифф
+            self.assertEqual(manager.merge(ids["Два"]).status, "needs_confirmation")
+            self.assertNotIn("пять", self.read("app.txt"))
+            self.assertEqual(manager.merge(ids["Два"]).status, "merged")
+        self.assertIn("пять", self.read("app.txt"))
+
     def test_unresolved_conflict_leaves_everything_as_it_was(self):
         ids = self.ready("[code] Раз <<append app.txt: четыре>>", "[code] Два <<append app.txt: пять>>")
         with self.in_env():
