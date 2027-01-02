@@ -15,6 +15,7 @@
 
 Каждый вызов пишет свой файл в FAKE_DIR. При слиянии агент оставляет обе стороны
 конфликта; FAKE_MERGE=stuck не решает конфликт, FAKE_MERGE=break ломает проверку.
+FAKE_SLEEP=3 заставляет подумать три секунды перед любой работой.
 """
 
 import json
@@ -38,6 +39,7 @@ if folder:
     (Path(folder) / ("%d-%d.json" % (time.time_ns(), os.getpid()))).write_text(
         json.dumps({"agent": name, "argv": argv, "prompt": prompt, "cwd": os.getcwd()}, ensure_ascii=False), "utf-8")
 
+time.sleep(float(os.environ.get("FAKE_SLEEP") or 0))
 as_json = "stream-json" in argv and name == "claude"
 
 

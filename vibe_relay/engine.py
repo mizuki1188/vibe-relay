@@ -12,7 +12,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from . import gitops, handoff, proc, qa, runner, telemetry
 from .events import AgentEvent, Notice, Sink
@@ -306,9 +306,17 @@ class Engine:
         if self.options.wait and waits:
             until = min(waits.values())
             self.note("run.waiting", "warn", until=clock_time(until))
-            self.control.sleep(until - time.time() + 1)
+            self._wait_until(until + 1, set(waits))
             return None
         return Outcome(BLOCKED if waits else UNAVAILABLE, completed, task, waits=waits)
+
+    def _wait_until(self, moment: float, agents: Set[str]) -> None:
+        """Waits for a cooldown to end. Goes on at once if the cooldown of one of the agents is removed by hand.
+
+        It watches the clock on the wall: the monotonic one stands still while a laptop sleeps.
+        """
+        while time.time() < moment and not self.control.interrupt() and agents <= set(self.store.active()):
+            self.control.sleep(min(1.0, moment - time.time()))
 
     # --- одна попытка
 

@@ -247,9 +247,30 @@ class WorktreeManager:
     def _control(self, item: Worktree) -> Control:
         return self.controls.setdefault(item.id, Control(self.control))
 
+    def _work_lock(self, item: Worktree) -> ProjectLock:
+        """Held while a task is worked on. It lies in the project and not in the worktree, which can be deleted."""
+        return ProjectLock(runner.make_log_dir(self.project) / ("tree-%s.lock" % item.id))
+
+    def working(self, item: Worktree) -> bool:
+        """Is somebody working on this task right now, in this process or in another one."""
+        lock = self._work_lock(item)
+        if not lock.acquire():
+            return True
+        lock.release()
+        return False
+
     def run_task(self, item: Worktree, options: Optional[RunOptions] = None) -> Outcome:
         """Полный цикл одной задачи в её рабочей копии: агенты, лимиты, проверки."""
         options = options or RunOptions()
+        lock = self._work_lock(item)
+        if not lock.acquire():
+            raise VibeError(t("tree.still_running", id=item.id))
+        try:
+            return self._run_task(item, options)
+        finally:
+            lock.release()
+
+    def _run_task(self, item: Worktree, options: RunOptions) -> Outcome:
         self._save(item, status=RUNNING, error="")
         try:
             self._undo_cut_off_merge(item)
@@ -614,7 +635,7 @@ class WorktreeManager:
     def discard(self, worktree_id: str) -> None:
         """Удаляет ветку и папку вместе с работой. Задача в основной папке остаётся открытой."""
         item = self.get(worktree_id)
-        if item.id in self.controls:
+        if item.id in self.controls or self.working(item):
             raise VibeError(t("tree.still_running", id=item.id))
         if item.active:
             self._remove_folder(item)
@@ -630,6 +651,10 @@ class WorktreeManager:
             shutil.rmtree(item.path, ignore_errors=True)
             gitops.run_git(["worktree", "prune"], self.project)
         gitops.run_git(["branch", "-q", "-D", item.branch], self.project)
+        try:
+            self._work_lock(item).path.unlink()
+        except OSError:
+            pass
         home = Path(item.path).parent
         try:
             home.rmdir()  # удаляется только пустая
@@ -692,8 +717,9 @@ class _Parallel:
         if len(self.relay.unavailable) == len(self.relay.agents):
             raise VibeError("; ".join(self.relay.unavailable.values()))
         for item in manager.items():
-            if item.status in (RUNNING, MERGING):
-                manager._save(item, status=STOPPED if item.status == RUNNING else READY)  # след прошлого сбоя
+            # След прошлого сбоя. Но над веткой может идти и доработка, её не трогаем.
+            if item.status in (RUNNING, MERGING) and not manager.working(item):
+                manager._save(item, status=STOPPED if item.status == RUNNING else READY)
         self.relay.take_snapshot()
         while True:
             if not control.stopped and not control.paused and self.outcome.status != engine.BLOCKED:
@@ -726,7 +752,8 @@ class _Parallel:
             if len(self.running) >= self.workers or (limit and len(self.seen) >= limit):
                 return
             old = known.get(task.id)
-            if task.id in self.seen or waiting_for(task, tasks) or (old and old.status not in RESUMABLE):
+            if task.id in self.seen or waiting_for(task, tasks) or (
+                    old and (old.status not in RESUMABLE or self.manager.working(old))):
                 continue
             self.seen.add(task.id)
             item = old or self.manager.create(task)
@@ -739,6 +766,9 @@ class _Parallel:
         result: Any
         try:
             result = self.manager.run_task(item, self.options)
+        except VibeError as exc:  # somebody has just sent this branch back: the other tasks go on
+            self.manager.note(item, "tree.failed", "bad", error=exc)
+            result = Outcome(engine.FAILED, reason=str(exc))
         except BaseException as exc:
             result = exc
         with self.changed:

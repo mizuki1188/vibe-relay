@@ -8,7 +8,7 @@ import unittest.mock
 
 from tests.helpers import FAKE_WORKER
 from tests.support import EngineCase
-from vibe_relay import engine, templates, worktree_manager
+from vibe_relay import engine, proc, templates, worktree_manager
 from vibe_relay.store import CooldownStore, VibeError, load_config
 from vibe_relay.tasks import load_tasks
 
@@ -468,6 +468,21 @@ class MergeTest(WorktreeCase):
         self.assertFalse(self.trees.exists())
         self.assertIn("- [ ]", self.read("TASKS.md"))
         self.assertEqual(self.git("branch", "--list", "vibe/*").strip(), "")
+
+    def test_discard_does_not_take_the_folder_from_a_working_agent(self):
+        self.tasks("[code] Раз <<write a.txt: a>> <<sleep 60>>")
+        process = proc.spawn([sys.executable, "-m", "vibe_relay", "run", "--parallel", "2"], str(self.project), self.env())
+        name = self.ids()["Раз"]
+        file = self.trees / ("task-" + name) / "a.txt"
+        try:
+            self.wait_for(file.exists, 30)
+            self.assertIn("ещё работает агент", self.vibe("discard", name, code=1))
+            self.assertTrue(file.exists())
+        finally:
+            proc.kill_tree(process, 10)
+            process.communicate()
+        self.vibe("discard", name)
+        self.assertFalse(file.exists())
 
     def test_empty_change(self):
         name = self.ready("[code] Ничего не менять")["Ничего не менять"]
