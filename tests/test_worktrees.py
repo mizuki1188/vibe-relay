@@ -595,6 +595,17 @@ class MergeTest(WorktreeCase):
         self.assertIn("tree.task_gone", self.codes())
         self.assertIn("- [ ] [code] Раз, но иначе", self.read("TASKS.md"))
 
+    def test_list_of_branches_does_not_read_merged_ones_again(self):
+        ids = self.ready("[code] Раз <<append app.txt: четыре>>", "[code] Два <<write b.txt: b>>")
+        with self.in_env():
+            manager = self.manager()
+            manager.merge(ids["Раз"])
+            for name in ids.values():
+                self.assertEqual(manager.files(name), manager.diff(name)["files"])
+            self.assertEqual(manager.files(ids["Раз"])[0]["path"], "app.txt")
+            with unittest.mock.patch.object(gitops, "run_git", side_effect=AssertionError):
+                self.assertEqual(manager.files(ids["Раз"])[0]["additions"], 1)
+
     def test_empty_change_with_history(self):
         name = self.ready("[code] Ничего не менять")["Ничего не менять"]
         with self.in_env():

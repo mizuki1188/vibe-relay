@@ -379,7 +379,7 @@ def cmd_worktrees(_args: argparse.Namespace) -> int:
     if not items:
         ui.say(t("tree.none"))
     for item in items:
-        files = manager.diff(item.id)["files"] if item.active else []
+        files = manager.files(item.id) if item.active else []
         ui.say(t("tree.row", id=item.id, status=item.status, files=len(files), task=item.task["label"],
                  added=sum(file["additions"] or 0 for file in files),
                  deleted=sum(file["deletions"] or 0 for file in files)), "dim" if not item.active else None)

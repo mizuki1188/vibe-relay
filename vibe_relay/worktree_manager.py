@@ -20,7 +20,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import engine, gitops, handoff, proc, qa, runner
 from .engine import Control, Engine, Outcome, RunOptions
@@ -46,6 +46,7 @@ MERGING = "merging"
 MERGED = "merged"
 ROLLED_BACK = "rolled_back"
 
+_DIFF_OPTIONS = ("--find-renames", "--no-color", "--no-ext-diff")
 MERGEABLE = (READY, RESOLVED, CONFLICT)
 RESUMABLE = (FAILED, STOPPED, BLOCKED)
 _LINK_COMMENT = "# vibe-relay: links in worktrees"
@@ -102,6 +103,7 @@ class WorktreeManager:
         self._sink = sink or (lambda event: None)
         self._merge_lock = threading.Lock()
         self.controls: Dict[str, Control] = {}  # рабочие копии, где сейчас идёт работа
+        self._merged_files: Dict[str, List[Dict[str, Any]]] = {}  # commit: what it changed
 
     # --- события
 
@@ -394,31 +396,53 @@ class WorktreeManager:
 
     # --- просмотр
 
-    def diff(self, worktree_id: str, max_bytes: int = 2_000_000) -> Dict[str, Any]:
-        """Unified diff ветки относительно базы. Файлы эстафеты в него не входят."""
-        item = self.get(worktree_id)
+    def _diff_range(self, item: Worktree) -> Optional[Tuple[Path, List[str]]]:
+        """Where to run git diff and the end of its command. None: the branch changed nothing."""
         inside = Path(item.folder).relative_to(Path(item.path)).as_posix()
         prefix = "" if inside == "." else inside + "/"
         skip = [":(top,exclude,literal)" + prefix + name for name in RELAY_FILES]
-        options = ["--find-renames", "--no-color", "--no-ext-diff"]
         if item.status in (MERGED, ROLLED_BACK):
             commit = (item.merge or {}).get("commit")
             if not commit:
-                return {"diff": "", "files": [], "truncated": False}
+                return None
             cwd, spec = self.project, [commit + "^", commit]
         else:
             cwd = Path(item.path)
             spec = [gitops.merge_base(cwd, "HEAD", item.base_branch)]
             if item.status != RUNNING:
                 spec.append("HEAD")
-        paths = ["--", ":(top)"] + skip
-        _, text, _ = gitops.run_git(["diff"] + options + spec + paths, cwd, check=True)
-        _, numbers, _ = gitops.run_git(["diff", "--numstat", "-z"] + options + spec + paths, cwd, check=True)
+        return cwd, [*spec, "--", ":(top)", *skip]
+
+    def files(self, worktree_id: str) -> List[Dict[str, Any]]:
+        """What the branch changed, without the text of the diff: a list of branches needs no more.
+
+        A merged commit does not change, so it is read once: these branches stay in the list and add up.
+        """
+        item = self.get(worktree_id)
+        found = self._diff_range(item)
+        if not found:
+            return []
+        cwd, spec = found
+        commit = (item.merge or {}).get("commit") if item.status in (MERGED, ROLLED_BACK) else None
+        if commit and commit in self._merged_files:
+            return self._merged_files[commit]
+        files = _numstat(gitops.run_git(["diff", "--numstat", "-z", *_DIFF_OPTIONS, *spec], cwd, check=True)[1])
+        if commit:
+            self._merged_files[commit] = files
+        return files
+
+    def diff(self, worktree_id: str, max_bytes: int = 2_000_000) -> Dict[str, Any]:
+        """Unified diff ветки относительно базы. Файлы эстафеты в него не входят."""
+        found = self._diff_range(self.get(worktree_id))
+        if not found:
+            return {"diff": "", "files": [], "truncated": False}
+        cwd, spec = found
+        _, text, _ = gitops.run_git(["diff", *_DIFF_OPTIONS, *spec], cwd, check=True)
         raw = text.encode("utf-8")
         truncated = len(raw) > max_bytes
         if truncated:
             text = raw[:max_bytes].decode("utf-8", errors="ignore").rpartition("\n")[0] + "\n"
-        return {"diff": text, "files": _numstat(numbers), "truncated": truncated}
+        return {"diff": text, "files": self.files(worktree_id), "truncated": truncated}
 
     # --- слияние
 

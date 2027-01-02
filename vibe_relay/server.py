@@ -296,7 +296,7 @@ def list_worktrees(request: Request) -> Any:
         row: Dict[str, Any] = dict(asdict(item), files=[], additions=0, deletions=0, job=session.jobs.get(item.id),
                                    running=item.id in manager.controls)
         try:
-            files = manager.diff(item.id, 0)["files"]
+            files = manager.files(item.id)
             row.update(files=files, additions=sum(f["additions"] or 0 for f in files),
                        deletions=sum(f["deletions"] or 0 for f in files))
         except VibeError as exc:
