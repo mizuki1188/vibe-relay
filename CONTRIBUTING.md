@@ -72,8 +72,8 @@ Run `build_sidecar.py` again after every change in `vibe_relay/`: the app carrie
 The version is written in `vibe_relay/__init__.py`, `pyproject.toml`, `desktop/package.json` and `desktop/src-tauri/Cargo.toml`. A test checks that they agree.
 
 ```
-git tag v2.0.0
-git push origin v2.0.0
+git tag v2.0.1
+git push origin v2.0.1
 ```
 
 [release.yml](.github/workflows/release.yml) runs all checks, builds the daemon and the installers for Windows, macOS and Linux, starts each built app once, and publishes a GitHub Release with `SHA256SUMS.txt`. **Run workflow** on the Actions page does the same without publishing.
